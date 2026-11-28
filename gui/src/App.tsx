@@ -434,6 +434,11 @@ export default function App() {
     [settings, password, rememberPassword, pushLog, loadPasswords],
   );
 
+  const startPathsRef = useRef(startPaths);
+  useEffect(() => {
+    startPathsRef.current = startPaths;
+  }, [startPaths]);
+
   const addRaw = useCallback(
     async (raw: string[], source: string) => {
       if (raw.length === 0) return;
@@ -464,7 +469,7 @@ export default function App() {
             (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : ""),
         );
         if (autoStartRef.current && !runningRef.current && result.activeKeys.length > 0) {
-          void startPaths(result.activeKeys);
+          void startPathsRef.current(result.activeKeys);
         }
       } catch (error) {
         const text = errText(error);
@@ -472,7 +477,7 @@ export default function App() {
         setToast("展开路径失败: " + text);
       }
     },
-    [addPaths, pushLog, startPaths],
+    [addPaths, pushLog],
   );
 
   const queuedTasks = useMemo(() => tasks.filter((t) => t.phase === "queued"), [tasks]);
