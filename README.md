@@ -4,7 +4,7 @@
   <p><strong>拖入即解的现代极简桌面批量解压工具</strong></p>
   <p>自动识别压缩格式、分卷、伪装容器与 Paranoia v4 <code>.enc</code> 加密文件，并按本地密码库把多层嵌套压缩包一次解到底。</p>
   <p>
-    <a href="#下载与安装v050">下载 v0.5.0</a> ·
+    <a href="#下载与安装v051">下载 v0.5.1</a> ·
     <a href="#界面一览">界面一览</a> ·
     <a href="#核心特性">核心特性</a> ·
     <a href="#快速上手">快速上手</a> ·
@@ -46,18 +46,18 @@
 
 > **边界与不做什么**：不提供加密或打包功能；不支持旧版 Paranoia v3 与 `PFTEREC1` 恢复容器；解压与试密全程完全离线，仅在设置中手动点击检查更新时访问 GitHub Releases。
 
-## 下载与安装（v0.5.0）
+## 下载与安装（v0.5.1）
 
-前往 [GitHub Releases](https://github.com/carrotluo5/upzip-desktop/releases/tag/v0.5.0) 下载对应平台产物：
+前往 [GitHub Releases](https://github.com/carrotluo5/upzip-desktop/releases/tag/v0.5.1) 下载对应平台产物：
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| macOS 12+（Apple Silicon） | [`Upzip-0.5.0-macos-arm64.dmg`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.0/Upzip-0.5.0-macos-arm64.dmg) | 桌面安装镜像（拖入「应用程序」即可） |
-| macOS 12+（Apple Silicon） | [`Upzip-0.5.0-macos-arm64.app.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.0/Upzip-0.5.0-macos-arm64.app.zip) | 免镜像版 `.app` 完整本体包 |
-| macOS 更新包体 | [`Upzip-0.5.0-macos-arm64-update.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.0/Upzip-0.5.0-macos-arm64-update.zip) | 供应用内检查更新下载的更新包体 |
-| Windows 10/11（x64） | [`Upzip-0.5.0-win-x64-portable.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.0/Upzip-0.5.0-win-x64-portable.zip) | 免安装便携本体包，含 `Upzip.exe` 与 `upzip-cli.exe` |
-| Windows 更新包体 | [`Upzip-0.5.0-win-x64-update.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.0/Upzip-0.5.0-win-x64-update.zip) | 供应用内检查更新自动替换的更新包体 |
-| 更新清单与校验 | [`latest.json`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.0/latest.json) · [`SHA256SUMS.txt`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.0/SHA256SUMS.txt) | 版本更新清单与全部产物的 SHA-256 校验和 |
+| macOS 12+（Apple Silicon） | [`Upzip-0.5.1-macos-arm64.dmg`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-macos-arm64.dmg) | 桌面安装镜像（拖入「应用程序」即可） |
+| macOS 12+（Apple Silicon） | [`Upzip-0.5.1-macos-arm64.app.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-macos-arm64.app.zip) | 免镜像版 `.app` 完整本体包 |
+| macOS 更新包体 | [`Upzip-0.5.1-macos-arm64-update.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-macos-arm64-update.zip) | 供应用内检查更新下载的更新包体 |
+| Windows 10/11（x64） | [`Upzip-0.5.1-win-x64-portable.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-win-x64-portable.zip) | 免安装便携本体包，含 `Upzip.exe` 与 `upzip-cli.exe` |
+| Windows 更新包体 | [`Upzip-0.5.1-win-x64-update.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-win-x64-update.zip) | 供应用内检查更新自动替换的更新包体 |
+| 更新清单与校验 | [`latest.json`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/latest.json) · [`SHA256SUMS.txt`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/SHA256SUMS.txt) | 版本更新清单与全部产物的 SHA-256 校验和 |
 
 **首次打开提示**：
 - **macOS**：当前包仅做本地 ad-hoc 签名、未公证，首次打开若提示无法验证，请**右键应用 → 选择「打开」**（或在系统设置「隐私与安全性」中点击「仍要打开」）。

@@ -4473,7 +4473,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "upzip"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "dirs 6.0.0",
  "hex",
@@ -4493,7 +4493,7 @@ dependencies = [
 
 [[package]]
 name = "upzip-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "clap",
  "serde",
@@ -4506,7 +4506,7 @@ dependencies = [
 
 [[package]]
 name = "upzip-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aes",
  "argon2",
@@ -4525,14 +4525,14 @@ dependencies = [
 
 [[package]]
 name = "upzip-embedded-7z"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "upzip-unpack-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "dirs 6.0.0",
  "hex",
