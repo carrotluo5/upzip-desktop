@@ -32,3 +32,8 @@ upzip-embedded-7z = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+reqwest = { version = "0.12", features = ["json"] }
+sha2 = { workspace = true }
+hex = { workspace = true }
+dirs = { workspace = true }
+zip = { version = "9", default-features = false, features = ["deflate", "zstd"] }

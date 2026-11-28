@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   unparanoia — 在 Windows 主机上原生构建（NSIS 安装包或单 exe 便携包）。
 
@@ -105,9 +105,52 @@ if ($Portable) {
   $lines = foreach ($f in Get-ChildItem -Path $pkgDir -File | Where-Object { $_.Name -ne 'SHA256SUMS' } | Sort-Object Name) {
     "{0}  {1}" -f (Sha256 $f.FullName), $f.Name
   }
-  $lines | Set-Content -Encoding ASCII "$pkgDir\SHA256SUMS"
+  ($lines -join "`n") + "`n" | Set-Content -NoNewline -Encoding ASCII "$pkgDir\SHA256SUMS"
   Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
   Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipPath
+
+  # 同步生成轻量更新包体（Upzip-<ver>-win-x64-update.zip）与本地 latest.json 清单
+  $updName = "Upzip-$ver-win-x64-update"
+  $updDir = "$Root\target\windows-portable\$updName"
+  $updZip = "$Root\target\windows-portable\$updName.zip"
+  Remove-Item -Recurse -Force $updDir -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force -Path $updDir | Out-Null
+  Copy-Item "$Root\target\release\upzip.exe" "$updDir\Upzip.exe"
+  Copy-Item "$Root\target\release\upzip-cli.exe" "$updDir\upzip-cli.exe"
+  $updManifest = [ordered]@{
+    version  = $ver
+    platform = "windows-x86_64"
+    files    = [ordered]@{
+      "Upzip.exe"     = @{ sha256 = (Sha256 "$updDir\Upzip.exe"); size = (Get-Item "$updDir\Upzip.exe").Length }
+      "upzip-cli.exe" = @{ sha256 = (Sha256 "$updDir\upzip-cli.exe"); size = (Get-Item "$updDir\upzip-cli.exe").Length }
+    }
+  } | ConvertTo-Json -Depth 4
+  $updManifest | Set-Content -Encoding UTF8 "$updDir\update-manifest.json"
+  Remove-Item -Force $updZip -ErrorAction SilentlyContinue
+  Compress-Archive -Path "$updDir\*" -DestinationPath $updZip
+
+  $repoSlug = "carrotluo5/upzip-desktop"
+  $tagName = "v$ver"
+  $latestJson = [ordered]@{
+    version     = $ver
+    tag         = $tagName
+    pub_date    = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    release_url = "https://github.com/$repoSlug/releases/tag/$tagName"
+    notes       = "Upzip $ver Windows x64 release"
+    platforms   = [ordered]@{
+      "windows-x86_64" = [ordered]@{
+        update_asset  = "$updName.zip"
+        update_url    = "https://github.com/$repoSlug/releases/download/$tagName/$updName.zip"
+        update_sha256 = (Sha256 $updZip)
+        update_size   = (Get-Item $updZip).Length
+        full_asset    = "$pkgName.zip"
+        full_url      = "https://github.com/$repoSlug/releases/download/$tagName/$pkgName.zip"
+        full_sha256   = (Sha256 $zipPath)
+        full_size     = (Get-Item $zipPath).Length
+      }
+    }
+  } | ConvertTo-Json -Depth 5
+  $latestJson | Set-Content -Encoding UTF8 "$Root\target\windows-portable\latest.json"
 } else {
   Step "构建 GUI 安装包（tauri build --bundles nsis）"
   pnpm --dir "$Root\gui" tauri build --bundles nsis

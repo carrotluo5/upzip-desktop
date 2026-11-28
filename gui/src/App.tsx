@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm as confirmDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   AppInfo,
@@ -14,7 +15,6 @@ import {
   Settings,
   StartRequest,
   Summary,
-  Tab,
   Task,
   TaskEvent,
   ThemeMode,
@@ -41,18 +41,72 @@ import {
   isPasswordEmpty,
   passwordToSubmit,
 } from "./task-logic";
-import { KeyIcon, LogIcon, QueueIcon, SettingsIcon } from "./components/Icons";
-import { QueueTab } from "./components/QueueTab";
-import { PasswordsTab } from "./components/PasswordsTab";
-import { LogsTab } from "./components/LogsTab";
-import { SettingsTab } from "./components/SettingsTab";
+import {
+  KeyIcon,
+  LogIcon,
+  MonitorIcon,
+  MoonIcon,
+  SettingsIcon,
+  SunIcon,
+  UploadIcon,
+  WinCloseIcon,
+  WinMaxIcon,
+  WinMinIcon,
+  WinRestoreIcon,
+} from "./components/Icons";
+import { QueueCanvas } from "./components/QueueCanvas";
+import { PasswordsDrawer } from "./components/PasswordsDrawer";
+import { LogsDrawer } from "./components/LogsDrawer";
+import { SettingsDrawer } from "./components/SettingsDrawer";
 import "./App.css";
 
 export { bootstrapTheme };
 
+type DrawerPanel = "passwords" | "logs" | "settings" | null;
+
+interface StartOptions {
+  settingsOverride?: Partial<Settings>;
+  passwordOverride?: string | null;
+  rememberPasswordOverride?: boolean;
+}
+
+const AUTO_START_KEY = "upzip.autoStart";
+
+function readAutoStart(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_START_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeAutoStart(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_START_KEY, enabled ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
+
+function nextThemeMode(current: ThemeMode): ThemeMode {
+  switch (current) {
+    case "system":
+      return "light";
+    case "light":
+      return "dark";
+    default:
+      return "system";
+  }
+}
+
+function isWindowsAgent(): boolean {
+  return typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+}
+
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [autoStart, setAutoStart] = useState<boolean>(readAutoStart);
   const [configPath, setConfigPath] = useState("");
   const [password, setPassword] = useState("");
   const [rememberPassword, setRememberPassword] = useState(false);
@@ -68,16 +122,28 @@ export default function App() {
   const [skipNotice, setSkipNotice] = useState<string[] | null>(null);
   const [activity, setActivity] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [tab, setTab] = useState<Tab>("queue");
+  const [drawer, setDrawer] = useState<DrawerPanel>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [maximized, setMaximized] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
 
   const idKey = useRef<Map<number, string>>(new Map());
   const tasksRef = useRef<Task[]>([]);
   const batchKeysRef = useRef<string[]>([]);
+  const runningRef = useRef<boolean>(false);
+  const autoStartRef = useRef<boolean>(autoStart);
 
   useEffect(() => {
     tasksRef.current = tasks;
   }, [tasks]);
+
+  useEffect(() => {
+    runningRef.current = running;
+  }, [running]);
+
+  useEffect(() => {
+    autoStartRef.current = autoStart;
+  }, [autoStart]);
 
   // The backend already writes every TaskEvent into upzip.log, so lines that
   // only mirror backend events pass `persist = false` instead of duplicating
@@ -119,67 +185,40 @@ export default function App() {
     [patchByKey],
   );
 
-  const addPaths = useCallback((paths: string[]): { added: number; requeued: number } => {
-    const unique = Array.from(new Set(paths.map((p) => p.trim()).filter((p) => p.length > 0)));
-    if (unique.length === 0) return { added: 0, requeued: 0 };
-    const known = new Map(tasksRef.current.map((t) => [t.key, t]));
-    let added = 0;
-    let requeued = 0;
-    const toAdd: Task[] = [];
-    const toRequeue = new Set<string>();
-    for (const path of unique) {
-      const current = known.get(path);
-      if (!current) {
-        toAdd.push({ key: path, path, name: basename(path), size: null, phase: "queued" });
-        added += 1;
-      } else if (current.phase === "done") {
-        toRequeue.add(path);
-        requeued += 1;
-      }
-    }
-    if (toAdd.length === 0 && toRequeue.size === 0) return { added, requeued };
-    setTasks((prev) => {
-      const existing = new Set(prev.map((t) => t.key));
-      const next = prev.map((t) => (toRequeue.has(t.key) ? { ...t, ...REQUEUE } : t));
-      const adds = toAdd.filter((t) => !existing.has(t.key));
-      return adds.length > 0 ? next.concat(adds) : next;
-    });
-    return { added, requeued };
-  }, []);
-
-  const addRaw = useCallback(
-    async (raw: string[], source: string) => {
-      if (raw.length === 0) return;
-      try {
-        const expanded = asPathList(await invoke<unknown>("expand_paths", { paths: raw }));
-        if (expanded.length === 0) {
-          setToast("没有可加入的文件（路径不存在或已被输出根目录排除）");
-          pushLog(source + "：展开后为空（原始 " + raw.length + " 个路径）");
-          return;
+  const addPaths = useCallback(
+    (paths: string[]): { added: number; requeued: number; activeKeys: string[] } => {
+      const unique = Array.from(new Set(paths.map((p) => p.trim()).filter((p) => p.length > 0)));
+      if (unique.length === 0) return { added: 0, requeued: 0, activeKeys: [] };
+      const known = new Map(tasksRef.current.map((t) => [t.key, t]));
+      let added = 0;
+      let requeued = 0;
+      const toAdd: Task[] = [];
+      const toRequeue = new Set<string>();
+      const activeKeys: string[] = [];
+      for (const path of unique) {
+        const current = known.get(path);
+        if (!current) {
+          toAdd.push({ key: path, path, name: basename(path), size: null, phase: "queued" });
+          added += 1;
+          activeKeys.push(path);
+        } else if (current.phase === "done") {
+          toRequeue.add(path);
+          requeued += 1;
+          activeKeys.push(path);
         }
-        const result = addPaths(expanded);
-        if (result.added === 0 && result.requeued === 0) {
-          setToast("没有新增文件（均已在队列中）");
-          return;
-        }
-        setTab("queue");
-        setToast(
-          "已加入 " + result.added + " 个文件" + (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : ""),
-        );
-        pushLog(
-          source +
-            "：新增 " +
-            result.added +
-            " 个" +
-            (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : ""),
-        );
-      } catch (error) {
-        const text = errText(error);
-        pushLog("展开路径失败: " + text);
-        setToast("展开路径失败: " + text);
       }
+      if (toAdd.length === 0 && toRequeue.size === 0) {
+        return { added, requeued, activeKeys: [] };
+      }
+      setTasks((prev) => {
+        const existing = new Set(prev.map((t) => t.key));
+        const next = prev.map((t) => (toRequeue.has(t.key) ? { ...t, ...REQUEUE } : t));
+        const adds = toAdd.filter((t) => !existing.has(t.key));
+        return adds.length > 0 ? next.concat(adds) : next;
+      });
+      return { added, requeued, activeKeys };
     },
-    [addPaths, pushLog],
+    [],
   );
 
   const refreshInfo = useCallback(async () => {
@@ -262,7 +301,7 @@ export default function App() {
     }
   }, [passwords.length, loadPasswords, pushLog]);
 
-  /* ---------- 主题 ---------- */
+  /* ---------- 主题与偏好 ---------- */
 
   const changeTheme = useCallback(
     async (theme: ThemeMode) => {
@@ -281,20 +320,79 @@ export default function App() {
     [settings, pushLog],
   );
 
+  const changeAutoStart = useCallback(
+    (enabled: boolean) => {
+      setAutoStart(enabled);
+      autoStartRef.current = enabled;
+      writeAutoStart(enabled);
+      pushLog(enabled ? "已开启拖入自动开始解压" : "已关闭拖入自动开始解压");
+    },
+    [pushLog],
+  );
+
+  const saveSettings = useCallback(
+    async (next: Settings, silent = false) => {
+      setSettings(next);
+      applyTheme(next.theme);
+      try {
+        await invoke("settings_set", { settings: next });
+        if (!silent) {
+          pushLog("设置已保存");
+          setToast("设置已保存");
+        }
+        await refreshInfo();
+      } catch (error) {
+        const text = errText(error);
+        setToast("保存设置失败: " + text);
+        pushLog("保存设置失败: " + text);
+      }
+    },
+    [pushLog, refreshInfo],
+  );
+
+  const pickOutputDir = useCallback(async (): Promise<string | null> => {
+    try {
+      const picked = await invoke<string | null>("pick_output_dir");
+      if (picked) return picked;
+    } catch {
+      /* fallback */
+    }
+    try {
+      const dir = await openDialog({
+        multiple: false,
+        directory: true,
+        title: "选择输出根目录",
+      });
+      if (typeof dir === "string" && dir.length > 0) return dir;
+    } catch (error) {
+      setToast("选择目录失败: " + errText(error));
+    }
+    return null;
+  }, []);
+
   /* ---------- 批次控制 ---------- */
 
   const startPaths = useCallback(
-    async (paths: string[], override?: Partial<Settings>) => {
+    async (paths: string[], options?: StartOptions) => {
       const files = Array.from(new Set(paths));
       if (files.length === 0) {
         setToast("请先添加文件或文件夹");
         return;
       }
-      if (running) {
+      if (runningRef.current) {
         setToast("已有批次正在运行");
         return;
       }
-      const effective: Settings = { ...settings, ...(override ?? {}) };
+      const effective: Settings = { ...settings, ...(options?.settingsOverride ?? {}) };
+      const useOverridePw = options?.passwordOverride !== undefined;
+      const submittedPw = useOverridePw
+        ? (options.passwordOverride ?? null)
+        : passwordToSubmit(password);
+      const submittedRemember = useOverridePw
+        ? Boolean(options.rememberPasswordOverride)
+        : rememberPassword;
+
+      runningRef.current = true;
       setSummary(null);
       setLive({ ...EMPTY_COUNTS });
       setBatchKeys(files);
@@ -307,22 +405,25 @@ export default function App() {
       setTasks((prev) => prev.map((t) => (files.includes(t.key) ? { ...t, ...REQUEUE } : t)));
       const req: StartRequest = {
         files,
-        password: passwordToSubmit(password),
-        rememberPassword,
+        password: submittedPw,
+        rememberPassword: submittedRemember,
         settings: effective,
       };
-      setTab("queue");
+      setDrawer(null);
       pushLog("开始批次：共 " + files.length + " 个文件");
       try {
         await invoke("start_batch", { req });
-        if (rememberPassword && !isPasswordEmpty(password)) {
-          setPassword("");
-          setRememberPassword(false);
+        if (submittedRemember && submittedPw != null && submittedPw.length > 0) {
+          if (!useOverridePw) {
+            setPassword("");
+            setRememberPassword(false);
+          }
           pushLog("本次密码已保存到密码库");
           await loadPasswords();
         }
       } catch (error) {
         const text = errText(error);
+        runningRef.current = false;
         setRunning(false);
         setPaused(false);
         setActivity("");
@@ -330,12 +431,56 @@ export default function App() {
         setToast("启动失败: " + text);
       }
     },
-    [running, settings, password, rememberPassword, pushLog, loadPasswords],
+    [settings, password, rememberPassword, pushLog, loadPasswords],
+  );
+
+  const addRaw = useCallback(
+    async (raw: string[], source: string) => {
+      if (raw.length === 0) return;
+      try {
+        const expanded = asPathList(await invoke<unknown>("expand_paths", { paths: raw }));
+        if (expanded.length === 0) {
+          setToast("没有可加入的文件（路径不存在或已被输出根目录排除）");
+          pushLog(source + "：展开后为空（原始 " + raw.length + " 个路径）");
+          return;
+        }
+        const result = addPaths(expanded);
+        if (result.added === 0 && result.requeued === 0) {
+          setToast("没有新增文件（均已在队列中）");
+          return;
+        }
+        setDrawer(null);
+        setToast(
+          "已加入 " +
+            result.added +
+            " 个文件" +
+            (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : ""),
+        );
+        pushLog(
+          source +
+            "：新增 " +
+            result.added +
+            " 个" +
+            (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : ""),
+        );
+        if (autoStartRef.current && !runningRef.current && result.activeKeys.length > 0) {
+          void startPaths(result.activeKeys);
+        }
+      } catch (error) {
+        const text = errText(error);
+        pushLog("展开路径失败: " + text);
+        setToast("展开路径失败: " + text);
+      }
+    },
+    [addPaths, pushLog, startPaths],
   );
 
   const queuedTasks = useMemo(() => tasks.filter((t) => t.phase === "queued"), [tasks]);
   const retryableTasks = useMemo(
-    () => tasks.filter((t) => t.phase === "done" && (t.status === "failed" || t.status === "needs_password")),
+    () =>
+      tasks.filter(
+        (t) => t.phase === "done" && (t.status === "failed" || t.status === "needs_password"),
+      ),
     [tasks],
   );
 
@@ -379,13 +524,27 @@ export default function App() {
 
   const retryOne = useCallback(
     (path: string, override?: Partial<Settings>) => {
-      if (running) {
+      if (runningRef.current) {
         setToast("当前批次仍在运行");
         return;
       }
-      void startPaths([path], override);
+      void startPaths([path], { settingsOverride: override });
     },
-    [running, startPaths],
+    [startPaths],
+  );
+
+  const retryWithPassword = useCallback(
+    (path: string, inlinePassword: string, remember: boolean) => {
+      if (runningRef.current) {
+        setToast("当前批次仍在运行");
+        return;
+      }
+      void startPaths([path], {
+        passwordOverride: passwordToSubmit(inlinePassword),
+        rememberPasswordOverride: remember,
+      });
+    },
+    [startPaths],
   );
 
   const reextractOne = useCallback(
@@ -396,7 +555,7 @@ export default function App() {
   );
 
   const retryFailed = useCallback(() => {
-    if (running) {
+    if (runningRef.current) {
       setToast("当前批次仍在运行");
       return;
     }
@@ -405,14 +564,16 @@ export default function App() {
       return;
     }
     void startPaths(retryableTasks.map((t) => t.path));
-  }, [running, retryableTasks, startPaths]);
+  }, [retryableTasks, startPaths]);
 
   const removeTask = useCallback((key: string) => {
     setTasks((prev) => prev.filter((t) => t.key !== key));
   }, []);
 
   const toggleWarnings = useCallback((key: string) => {
-    setTasks((prev) => prev.map((t) => (t.key === key ? { ...t, warningsOpen: !t.warningsOpen } : t)));
+    setTasks((prev) =>
+      prev.map((t) => (t.key === key ? { ...t, warningsOpen: !t.warningsOpen } : t)),
+    );
   }, []);
 
   const reveal = useCallback(async (path: string | null | undefined) => {
@@ -443,7 +604,11 @@ export default function App() {
             (notes ? " · " + notes : ""),
         );
         setToast(
-          basename(path) + "：" + kindLabel(detection.kind) + " · " + passwordStateLabel(detection.password_state),
+          basename(path) +
+            "：" +
+            kindLabel(detection.kind) +
+            " · " +
+            passwordStateLabel(detection.password_state),
         );
       } catch (error) {
         setToast("探测失败: " + errText(error));
@@ -471,23 +636,6 @@ export default function App() {
     setActivity("");
     pushLog("已清空任务列表");
   }, [tasks, running, pushLog]);
-
-  const saveSettings = useCallback(
-    async (next: Settings) => {
-      try {
-        await invoke("settings_set", { settings: next });
-        setSettings(next);
-        pushLog("设置已保存");
-        setToast("设置已保存");
-        await refreshInfo();
-      } catch (error) {
-        const text = errText(error);
-        setToast("保存设置失败: " + text);
-        pushLog("保存设置失败: " + text);
-      }
-    },
-    [pushLog, refreshInfo],
-  );
 
   const cleanupStaging = useCallback(
     async (outputRoot: string | null) => {
@@ -558,11 +706,19 @@ export default function App() {
           try {
             raw = asPathList(await invoke<unknown>("pick_input_files"));
           } catch {
-            const picked = await openDialog({ multiple: true, directory: false, title: "选择要解压的文件" });
+            const picked = await openDialog({
+              multiple: true,
+              directory: false,
+              title: "选择要解压的文件",
+            });
             raw = Array.isArray(picked) ? picked : picked ? [picked] : [];
           }
         } else {
-          const picked = await openDialog({ multiple: false, directory: true, title: "选择文件夹（递归展开）" });
+          const picked = await openDialog({
+            multiple: false,
+            directory: true,
+            title: "选择文件夹（递归展开）",
+          });
           raw = Array.isArray(picked) ? picked : picked ? [picked] : [];
         }
         if (raw.length === 0) return;
@@ -573,6 +729,64 @@ export default function App() {
     },
     [addRaw],
   );
+
+  /* ---------- 窗口控制 ---------- */
+
+  const minimizeWin = useCallback(() => {
+    try {
+      void getCurrentWindow().minimize().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const toggleMaximizeWin = useCallback(() => {
+    try {
+      void getCurrentWindow().toggleMaximize().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const closeWin = useCallback(() => {
+    try {
+      void getCurrentWindow().close().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenResize: null | (() => void) = null;
+    try {
+      const win = getCurrentWindow();
+      const syncMax = () => {
+        void win
+          .isMaximized()
+          .then((val) => {
+            if (!disposed) setMaximized(val);
+          })
+          .catch(() => {});
+      };
+      syncMax();
+      void win
+        .onResized(() => {
+          syncMax();
+        })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenResize = fn;
+        })
+        .catch(() => {});
+    } catch {
+      /* Outside Tauri runtime */
+    }
+    return () => {
+      disposed = true;
+      if (unlistenResize) unlistenResize();
+    };
+  }, []);
 
   /* ---------- 启动加载 ---------- */
 
@@ -615,6 +829,7 @@ export default function App() {
         const state = await invoke<BatchState>("batch_state");
         if (!disposed) {
           if (state.running) {
+            runningRef.current = true;
             setRunning(true);
             setPaused(state.paused);
           }
@@ -629,7 +844,7 @@ export default function App() {
     };
   }, [addRaw, pushLog]);
 
-  /* ---------- 主题监听 ---------- */
+  /* ---------- 主题监听与快捷键 ---------- */
 
   useEffect(() => {
     applyTheme(settings.theme);
@@ -639,6 +854,17 @@ export default function App() {
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
   }, [settings.theme]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+        event.preventDefault();
+        setDrawer((cur) => (cur === "settings" ? null : "settings"));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   /* ---------- 后端事件 ---------- */
 
@@ -690,7 +916,17 @@ export default function App() {
             break;
           }
           case "task_password_attempt": {
-            logEvent("#" + ev.id + " 尝试密码（" + ev.source + "）：" + (ev.ok ? "通过" : "失败") + "，第 " + ev.tried + " 次");
+            logEvent(
+              "#" +
+                ev.id +
+                " 尝试密码（" +
+                ev.source +
+                "）：" +
+                (ev.ok ? "通过" : "失败") +
+                "，第 " +
+                ev.tried +
+                " 次",
+            );
             break;
           }
           case "task_password_missing": {
@@ -762,7 +998,13 @@ export default function App() {
               }
             }
             if (outcome.status === "failed" || outcome.status === "needs_password") {
-              logEvent(basename(outcome.path) + " " + statusLabel(outcome.status) + "：" + (outcome.reason ?? "无详情"));
+              logEvent(
+                basename(outcome.path) +
+                  " " +
+                  statusLabel(outcome.status) +
+                  "：" +
+                  (outcome.reason ?? "无详情"),
+              );
             }
             break;
           }
@@ -784,7 +1026,10 @@ export default function App() {
         const settleKeys =
           batch.length > 0
             ? batch
-            : tasksRef.current.filter((t) => t.phase === "queued" || t.phase === "running").map((t) => t.key);
+            : tasksRef.current
+                .filter((t) => t.phase === "queued" || t.phase === "running")
+                .map((t) => t.key);
+        runningRef.current = false;
         setSummary(done);
         setRunning(false);
         setPaused(false);
@@ -852,30 +1097,34 @@ export default function App() {
   useEffect(() => {
     let disposed = false;
     const holder: { unlisten: null | (() => void) } = { unlisten: null };
-    getCurrentWebview()
-      .onDragDropEvent((event) => {
-        const payload = event.payload;
-        if (payload.type === "over" || payload.type === "enter") {
-          setDragging(true);
-          return;
-        }
-        if (payload.type === "leave") {
-          setDragging(false);
-          return;
-        }
-        if (payload.type === "drop") {
-          setDragging(false);
-          if (payload.paths.length === 0) return;
-          void addRaw(payload.paths, "拖放");
-        }
-      })
-      .then((unlisten) => {
-        if (disposed) unlisten();
-        else holder.unlisten = unlisten;
-      })
-      .catch((error: unknown) => {
-        pushLog("拖放监听失败: " + errText(error));
-      });
+    try {
+      getCurrentWebview()
+        .onDragDropEvent((event) => {
+          const payload = event.payload;
+          if (payload.type === "over" || payload.type === "enter") {
+            setDragging(true);
+            return;
+          }
+          if (payload.type === "leave") {
+            setDragging(false);
+            return;
+          }
+          if (payload.type === "drop") {
+            setDragging(false);
+            if (payload.paths.length === 0) return;
+            void addRaw(payload.paths, "拖放");
+          }
+        })
+        .then((unlisten) => {
+          if (disposed) unlisten();
+          else holder.unlisten = unlisten;
+        })
+        .catch((error: unknown) => {
+          pushLog("拖放监听失败: " + errText(error));
+        });
+    } catch {
+      /* Outside Tauri runtime (e.g., standalone browser preview) */
+    }
     return () => {
       disposed = true;
       if (holder.unlisten) holder.unlisten();
@@ -898,6 +1147,7 @@ export default function App() {
         const state = await invoke<BatchState>("batch_state");
         if (cancelled) return;
         if (!state.running) {
+          runningRef.current = false;
           setRunning(false);
           setPaused(false);
           setActivity("");
@@ -943,7 +1193,10 @@ export default function App() {
     const doneCount = batchTasks.filter((t) => t.phase === "done").length;
     if (doneCount === batchTasks.length) return { percent: 100, known: true };
     const anyPercent = batchTasks.some((t) => t.phase === "done" || t.percent != null);
-    const sum = batchTasks.reduce((acc, t) => acc + (t.phase === "done" ? 100 : t.percent ?? 0), 0);
+    const sum = batchTasks.reduce(
+      (acc, t) => acc + (t.phase === "done" ? 100 : (t.percent ?? 0)),
+      0,
+    );
     if (anyPercent) return { percent: Math.min(100, Math.round(sum / batchTasks.length)), known: true };
     const finished = summary ? Math.min(summary.total, batchTasks.length) : 0;
     return {
@@ -952,141 +1205,266 @@ export default function App() {
     };
   }, [batchTasks, summary]);
 
-  const recentLog = logs.length > 0 ? logs[logs.length - 1] : "";
   const canOpenLogDir = Boolean(info && (info.logDir || info.configDir));
+  const sevenZipMissing = Boolean(info && !info.sevenZip);
+  const customTitlebar = info?.customTitlebar ?? isWindowsAgent();
+
+  const handleQuickPickOutputDir = useCallback(async () => {
+    const dir = await pickOutputDir();
+    if (dir) void saveSettings({ ...settings, outputRoot: dir }, true);
+  }, [pickOutputDir, saveSettings, settings]);
 
   return (
-    <div className={"shell" + (dragging ? " dragging" : "")}>
-      <aside className="sidebar">
-        <div className="brand">
-          {iconOk ? (
-            <img
-              className="appicon"
-              src="/icon.png"
-              alt="Upzip"
-              width={32}
-              height={32}
-              onError={() => setIconOk(false)}
-            />
+    <div
+      className={
+        "app-shell" +
+        (dragging ? " dragging" : "") +
+        (customTitlebar ? " frameless" : "") +
+        (maximized ? " maximized" : "")
+      }
+    >
+      {/* 一体化顶栏：Windows 使用单行自绘标题栏（消除重复图标与名称），macOS 仅保留版本与工具入口 */}
+      <header className="topbar" data-tauri-drag-region>
+        <div className="topbar-left" data-tauri-drag-region>
+          {customTitlebar ? (
+            <div className="brand-lockup" data-tauri-drag-region>
+              {iconOk ? (
+                <img
+                  className="brand-icon"
+                  src="/icon.png"
+                  alt=""
+                  width={18}
+                  height={18}
+                  onError={() => setIconOk(false)}
+                />
+              ) : (
+                <span className="brand-fallback">U</span>
+              )}
+              <span className="brand-title">Upzip</span>
+              <span className="brand-version">v{displayVersion(info, __APP_VERSION__)}</span>
+            </div>
           ) : (
-            <span className="logo-fallback">U</span>
-          )}
-          <div className="brand-text">
-            <div className="brand-name">Upzip</div>
-            <div className="brand-ver">v{displayVersion(info, __APP_VERSION__)}</div>
-          </div>
-        </div>
-
-        <nav className="nav">
-          <button className={"nav-item" + (tab === "queue" ? " active" : "")} onClick={() => setTab("queue")}>
-            <QueueIcon />
-            <span>队列</span>
-            {tasks.length > 0 && <span className="nav-badge">{tasks.length}</span>}
-          </button>
-          <button className={"nav-item" + (tab === "passwords" ? " active" : "")} onClick={() => setTab("passwords")}>
-            <KeyIcon />
-            <span>密码库</span>
-            {passwords.length > 0 && <span className="nav-badge">{passwords.length}</span>}
-          </button>
-          <button className={"nav-item" + (tab === "logs" ? " active" : "")} onClick={() => setTab("logs")}>
-            <LogIcon />
-            <span>日志</span>
-          </button>
-          <button className={"nav-item" + (tab === "settings" ? " active" : "")} onClick={() => setTab("settings")}>
-            <SettingsIcon />
-            <span>设置</span>
-          </button>
-        </nav>
-
-        <div className="sidebar-foot">
-          <div className="engine-pill" title={info?.sevenZip ?? "未找到 7-Zip"}>
-            <span className={"status-dot " + (info?.sevenZip ? "ok" : "bad")} />
-            <span className="mono-ellipsis">
-              {info ? (info.sevenZip ? "7-Zip 就绪" : "未找到 7-Zip") : "检测中…"}
+            <span className="brand-version" data-tauri-drag-region>
+              v{displayVersion(info, __APP_VERSION__)}
             </span>
-          </div>
+          )}
+
+          {sevenZipMissing ? (
+            <span className="engine-alert" title="未检测到 7-Zip 内核，请检查随附二进制">
+              <span className="status-dot bad" />
+              <span>未找到 7-Zip</span>
+            </span>
+          ) : (
+            <span
+              className="engine-dot"
+              title={
+                info?.sevenZip
+                  ? `7-Zip 就绪${info.sevenZipVersion ? ` · ${info.sevenZipVersion}` : ""}`
+                  : "正在检测 7-Zip…"
+              }
+            >
+              <span className={"status-dot " + (info?.sevenZip ? "ok" : "idle")} />
+            </span>
+          )}
         </div>
-      </aside>
 
-      <main className="main-area">
-        {tab === "queue" && (
-          <QueueTab
-            tasks={tasks}
-            queuedTasks={queuedTasks}
-            retryableTasks={retryableTasks}
-            running={running}
-            paused={paused}
-            dragging={dragging}
-            password={password}
-            rememberPassword={rememberPassword}
-            passwordCount={passwords.length}
-            settings={settings}
-            summary={summary}
-            counts={counts}
-            batchProgress={batchProgress}
-            activity={activity}
-            skipNotice={skipNotice}
-            recentLog={recentLog}
-            onPasswordChange={setPassword}
-            onRememberPasswordChange={setRememberPassword}
-            onOpenPasswords={() => setTab("passwords")}
-            onPickInput={(mode) => void pickInput(mode)}
-            onStart={start}
-            onPause={() => void pauseBatch()}
-            onResume={() => void resumeBatch()}
-            onCancel={() => void cancelBatch()}
-            onRetryFailed={retryFailed}
-            onClearList={() => void clearList()}
-            onForgetProcessed={forgetProcessed}
-            onDismissSkipNotice={() => setSkipNotice(null)}
-            onReextractAllSkipped={(keys) => void startPaths(keys, { skipProcessed: false })}
-            onRetryOne={retryOne}
-            onReextractOne={reextractOne}
-            onReveal={(p) => void reveal(p)}
-            onInspect={(p) => void inspectFile(p)}
-            onRemoveTask={removeTask}
-            onToggleWarnings={toggleWarnings}
-          />
-        )}
+        <div
+          className="topbar-drag-spacer"
+          data-tauri-drag-region
+          onDoubleClick={customTitlebar ? toggleMaximizeWin : undefined}
+        />
 
-        {tab === "passwords" && (
-          <PasswordsTab
-            passwords={passwords}
-            configPath={configPath || (info ? info.configPath : "")}
-            onRefresh={loadPasswords}
-            onAdd={addPassword}
-            onRemove={removePassword}
-            onClear={clearPasswords}
-          />
-        )}
+        <div className="topbar-right">
+          <nav className="topbar-nav" aria-label="工具栏">
+            <button
+              type="button"
+              className={"nav-chip" + (drawer === "passwords" ? " active" : "")}
+              onClick={() => setDrawer((cur) => (cur === "passwords" ? null : "passwords"))}
+              title="管理本地密码库"
+            >
+              <KeyIcon size={14} />
+              <span>密码库</span>
+              {passwords.length > 0 ? <span className="chip-badge">{passwords.length}</span> : null}
+            </button>
 
-        {tab === "logs" && (
-          <LogsTab
-            logs={logs}
-            canOpenDir={canOpenLogDir}
-            onCopy={() => void copyLogs()}
-            onClear={() => setLogs([])}
-            onOpenDir={() => void revealLogDir()}
-          />
-        )}
+            <button
+              type="button"
+              className={"nav-chip" + (drawer === "logs" ? " active" : "")}
+              onClick={() => setDrawer((cur) => (cur === "logs" ? null : "logs"))}
+              title="查看运行日志"
+            >
+              <LogIcon size={14} />
+              <span>日志</span>
+            </button>
 
-        {tab === "settings" && (
-          <SettingsTab
-            settings={settings}
-            info={info}
-            configPath={configPath}
-            onSave={saveSettings}
-            onThemeChange={changeTheme}
-            onCleanupStaging={cleanupStaging}
-            onForgetProcessed={forgetProcessed}
-            onOpenLogDir={revealLogDir}
-            notify={setToast}
-            pushLog={pushLog}
-          />
-        )}
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => void changeTheme(nextThemeMode(settings.theme))}
+              title={`外观主题：${themeLabel(settings.theme)}（点击切换）`}
+              aria-label={`外观主题：${themeLabel(settings.theme)}`}
+            >
+              {settings.theme === "light" ? (
+                <SunIcon size={15} />
+              ) : settings.theme === "dark" ? (
+                <MoonIcon size={15} />
+              ) : (
+                <MonitorIcon size={15} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={"nav-chip" + (drawer === "settings" ? " active" : "")}
+              onClick={() => setDrawer((cur) => (cur === "settings" ? null : "settings"))}
+              title="偏好设置 (Ctrl/Cmd + ,)"
+            >
+              <SettingsIcon size={14} />
+              <span>设置</span>
+              {updateAvailable ? <span className="update-dot" aria-label="有新版本" /> : null}
+            </button>
+          </nav>
+
+          {customTitlebar ? (
+            <>
+              <span className="topbar-sep" aria-hidden="true" />
+              <div className="win-controls" aria-label="窗口控制">
+                <button
+                  type="button"
+                  className="win-btn"
+                  onClick={minimizeWin}
+                  title="最小化"
+                  aria-label="最小化"
+                >
+                  <WinMinIcon />
+                </button>
+                <button
+                  type="button"
+                  className="win-btn"
+                  onClick={toggleMaximizeWin}
+                  title={maximized ? "还原" : "最大化"}
+                  aria-label={maximized ? "还原" : "最大化"}
+                >
+                  {maximized ? <WinRestoreIcon /> : <WinMaxIcon />}
+                </button>
+                <button
+                  type="button"
+                  className="win-btn close"
+                  onClick={closeWin}
+                  title="关闭"
+                  aria-label="关闭"
+                >
+                  <WinCloseIcon />
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
+      </header>
+
+      {/* 单画布主工作区 */}
+      <main className="workspace">
+        <QueueCanvas
+          tasks={tasks}
+          queuedTasks={queuedTasks}
+          retryableTasks={retryableTasks}
+          running={running}
+          paused={paused}
+          password={password}
+          rememberPassword={rememberPassword}
+          passwordCount={passwords.length}
+          settings={settings}
+          autoStart={autoStart}
+          summary={summary}
+          counts={counts}
+          batchProgress={batchProgress}
+          activity={activity}
+          skipNotice={skipNotice}
+          onPasswordChange={setPassword}
+          onRememberPasswordChange={setRememberPassword}
+          onAutoStartChange={changeAutoStart}
+          onSettingsPatch={(patch) => void saveSettings({ ...settings, ...patch }, true)}
+          onPickOutputDir={handleQuickPickOutputDir}
+          onOpenPasswords={() => setDrawer("passwords")}
+          onOpenSettings={() => setDrawer("settings")}
+          onPickInput={(mode) => void pickInput(mode)}
+          onStart={start}
+          onPause={() => void pauseBatch()}
+          onResume={() => void resumeBatch()}
+          onCancel={() => void cancelBatch()}
+          onRetryFailed={retryFailed}
+          onClearList={() => void clearList()}
+          onForgetProcessed={forgetProcessed}
+          onDismissSkipNotice={() => setSkipNotice(null)}
+          onReextractAllSkipped={(keys) =>
+            void startPaths(keys, { settingsOverride: { skipProcessed: false } })
+          }
+          onRetryOne={retryOne}
+          onRetryWithPassword={retryWithPassword}
+          onReextractOne={reextractOne}
+          onReveal={(p) => void reveal(p)}
+          onInspect={(p) => void inspectFile(p)}
+          onRemoveTask={removeTask}
+          onToggleWarnings={toggleWarnings}
+        />
       </main>
 
-      {toast && <div className="toast">{toast}</div>}
+      {/* 全窗磨砂拖放提示层 */}
+      {dragging ? (
+        <div className="drag-overlay" aria-hidden="true">
+          <div className="drag-box">
+            <div className="drag-icon">
+              <UploadIcon size={28} />
+            </div>
+            <div className="drag-title">松开以加入解压队列</div>
+            <div className="drag-sub">支持批量压缩包、文件夹、分卷、伪装容器与 .enc 文件</div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 右侧抽屉 */}
+      <PasswordsDrawer
+        open={drawer === "passwords"}
+        passwords={passwords}
+        configPath={configPath || (info ? info.configPath : "")}
+        onClose={() => setDrawer(null)}
+        onRefresh={loadPasswords}
+        onAdd={addPassword}
+        onRemove={removePassword}
+        onClear={clearPasswords}
+      />
+
+      <LogsDrawer
+        open={drawer === "logs"}
+        logs={logs}
+        canOpenDir={canOpenLogDir}
+        onClose={() => setDrawer(null)}
+        onCopy={() => void copyLogs()}
+        onClear={() => setLogs([])}
+        onOpenDir={() => void revealLogDir()}
+      />
+
+      <SettingsDrawer
+        open={drawer === "settings"}
+        settings={settings}
+        autoStart={autoStart}
+        info={info}
+        configPath={configPath}
+        onClose={() => setDrawer(null)}
+        onSave={saveSettings}
+        onThemeChange={changeTheme}
+        onAutoStartChange={changeAutoStart}
+        onPickOutputDir={pickOutputDir}
+        onCleanupStaging={cleanupStaging}
+        onForgetProcessed={forgetProcessed}
+        onOpenLogDir={revealLogDir}
+        onRevealPath={reveal}
+        onUpdateAvailableChange={setUpdateAvailable}
+        notify={setToast}
+        pushLog={pushLog}
+      />
+
+      {toast ? <div className="toast">{toast}</div> : null}
     </div>
   );
 }

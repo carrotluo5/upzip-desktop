@@ -3,6 +3,7 @@ target/
 **/target/
 dist/
 build/
+/desktop-release/
 *.app/
 *.dmg
 *.msi

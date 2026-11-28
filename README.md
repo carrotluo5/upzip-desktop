@@ -15,18 +15,20 @@
 - **多层嵌套与智能试密码**：默认最多自动拆解 4 层嵌套，每层可独立匹配密码（依次尝试 `-p` / 环境变量 / 密码库 / 注释提示）。
 - **文档容器保护**：默认不再继续拆开 `.docx`、`.xlsx`、`.jar`、`.apk` 等以 ZIP 封装的成品文件，避免把文档解成一堆 XML（需要时可通过 `--force-documents` 强制拆解）。
 
-> **不做什么**：不提供加密/打包功能；不支持旧版 Paranoia v3 与 `PFTEREC1` 恢复容器；不联网，也不做自动更新。
+> **不做什么**：不提供加密/打包功能；不支持旧版 Paranoia v3 与 `PFTEREC1` 恢复容器；解压过程完全离线，仅在设置中手动点击检查更新时连接 GitHub Releases。
 
 ## 下载与安装
 
-前往 [Releases](https://github.com/carrotluo5/upzip-desktop/releases) 下载对应平台产物（`v0.4.1`）：
+前往 [Releases](https://github.com/carrotluo5/upzip-desktop/releases) 下载对应平台产物（`v0.5.0`）：
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| macOS 12+（Apple Silicon） | `Upzip-0.4.1-macos-arm64.dmg` | 桌面安装包（拖入「应用程序」即可） |
-| macOS 12+（Apple Silicon） | `Upzip-0.4.1-macos-arm64.app.zip` | 免镜像版 `.app` |
-| Windows 10/11（x64） | `Upzip-0.4.1-win-x64-portable.zip` | 免安装便携包，含 `Upzip.exe` 与 `upzip-cli.exe` |
-| 校验文件 | `SHA256SUMS.txt` | 所有产物的 SHA-256 校验和 |
+| macOS 12+（Apple Silicon） | `Upzip-0.5.0-macos-arm64.dmg` | 桌面安装包（拖入「应用程序」即可） |
+| macOS 12+（Apple Silicon） | `Upzip-0.5.0-macos-arm64.app.zip` | 免镜像版 `.app` 完整本体包 |
+| macOS 更新包体 | `Upzip-0.5.0-macos-arm64-update.zip` | 供应用内检查更新下载的更新包体 |
+| Windows 10/11（x64） | `Upzip-0.5.0-win-x64-portable.zip` | 免安装便携本体包，含 `Upzip.exe` 与 `upzip-cli.exe` |
+| Windows 更新包体 | `Upzip-0.5.0-win-x64-update.zip` | 供应用内检查更新拉取的更新包体 |
+| 清单与校验 | `latest.json` / `SHA256SUMS.txt` | 版本清单与所有产物的 SHA-256 校验和 |
 
 **首次打开提示**：
 - **macOS**：当前包仅做本地 ad-hoc 签名、未公证，首次打开若提示无法验证，请**右键应用 → 选择「打开」**（或在系统设置「隐私与安全性」中点击「仍要打开」）。
@@ -36,9 +38,9 @@
 
 ### 桌面端 GUI
 
-1. 将一个或多个压缩文件/文件夹直接**拖入窗口**（支持同时混入普通包、分卷与 `.enc`）。
-2. 输入密码（可勾选存入左侧**「密码库」**），或直接点击开始，由程序自动用已存密码试解。
-3. 支持随时暂停、取消或重试失败项；右下角/设置页可切换「跳过已处理」、复制**诊断信息**或打开日志目录排查问题。
+1. 将一个或多个压缩文件/文件夹直接**拖入单画布窗口**（支持同时混入普通包、分卷与 `.enc`）。
+2. 在底部栏设置临时密码或通过右上角**「密码库」**保存常用密码，点击开始（或在底部开启「拖入自动开始」）即会自动逐层试解。
+3. 支持随时暂停、取消、行内输入密码重试失败项；右上角**「日志」**与**「设置」**抽屉可查看运行记录、切换主题、检查 GitHub 更新及复制诊断信息。
 
 ### 命令行（`upzip-cli`）
 

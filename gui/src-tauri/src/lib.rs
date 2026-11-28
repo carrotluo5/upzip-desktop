@@ -40,6 +40,8 @@ use upzip_unpack_core::{
 pub const EVENT_TASK: &str = "upzip://event";
 pub const EVENT_DONE: &str = "upzip://done";
 
+mod updater;
+
 /// Sub-directory of the configuration directory that holds the persistent log.
 const LOG_DIR_NAME: &str = "logs";
 /// Persistent GUI log file name; rotated to upzip.log.1 once it grows
@@ -372,6 +374,7 @@ struct AppInfo {
     staging_prefix: String,
     log_path: String,
     log_dir: String,
+    custom_titlebar: bool,
 }
 
 /// Diagnostic snapshot used by the settings page and the bug-report flow.
@@ -439,6 +442,7 @@ fn app_info(state: State<'_, AppState>) -> AppInfo {
         staging_prefix: TMP_PREFIX.to_string(),
         log_path: display_path(&log_file_path()),
         log_dir: display_path(&log_dir()),
+        custom_titlebar: cfg!(target_os = "windows"),
     }
 }
 
@@ -934,6 +938,10 @@ async fn pick_output_dir(app: AppHandle) -> Option<String> {
 
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
+    reveal_path_impl(&path)
+}
+
+pub(crate) fn reveal_path_impl(path: &str) -> Result<(), String> {
     if path.trim().is_empty() {
         return Err("路径为空".into());
     }
@@ -1139,6 +1147,10 @@ pub fn run() {
             }
             append_log_line(&format!("启动文件参数：{} 个", startup_paths.len()));
             apply_window_theme(app.handle(), &settings.theme);
+            #[cfg(target_os = "windows")]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_decorations(false);
+            }
             app.manage(AppState::new(sevenzip, settings, startup_paths));
             Ok(())
         })
@@ -1167,6 +1179,11 @@ pub fn run() {
             forget_processed,
             append_log,
             diagnostics,
+            updater::update_config,
+            updater::check_for_update,
+            updater::download_update,
+            updater::apply_update,
+            updater::open_release_page,
         ]);
 
     if let Err(error) = builder.run(tauri::generate_context!()) {

@@ -104,6 +104,50 @@ export interface AppInfo {
   logPath?: string | null;
   logDir?: string | null;
   stagingPrefix: string;
+  customTitlebar?: boolean;
+}
+
+export interface UpdateConfig {
+  repo: string;
+  currentVersion: string;
+  platform: string;
+  manifestUrl: string;
+  releasesUrl: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  publishedAt: string | null;
+  notes: string | null;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number | null;
+  assetSha256: string | null;
+  packageKind: "update" | "full" | null;
+  source: "manifest" | "github-api";
+}
+
+export interface UpdateProgressEvent {
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+}
+
+export interface DownloadedUpdate {
+  path: string;
+  assetName: string;
+  size: number;
+  sha256: string;
+  verified: boolean;
+}
+
+export interface ApplyUpdateResult {
+  mode: "restarting" | "manual_reveal";
+  path: string | null;
+  message: string;
 }
 
 export interface Diagnostics {

@@ -107,6 +107,9 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent \
             "target/release/bundle/macos/Upzip.app" \
             "release-assets/Upzip-${VERSION}-${ARCH}.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "target/release/bundle/macos/Upzip.app" \
+            "release-assets/Upzip-${VERSION}-${ARCH}-update.zip"
           cp target/release/upzip-cli release-assets/upzip-cli-macos
           ls -l release-assets
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -207,8 +210,26 @@ jobs:
           # 显式用 LF 换行：PowerShell 默认 CRLF，跨平台 sha256sum 会因行尾 \r 校验失败。
           ($lines -join "`n") + "`n" | Set-Content -NoNewline -Encoding ASCII "$pkg/SHA256SUMS"
           Compress-Archive -Path "$pkg/*" -DestinationPath "target/windows-portable/Upzip-$ver-win-x64-portable.zip" -Force
+
+          # 同步构建精简更新包体（用于应用内从 GitHub Releases 自动更新）
+          $upd = "target/windows-portable/Upzip-$ver-win-x64-update"
+          New-Item -ItemType Directory -Force -Path $upd | Out-Null
+          Copy-Item target/release/upzip.exe "$upd/Upzip.exe"
+          Copy-Item target/release/upzip-cli.exe "$upd/upzip-cli.exe"
+          $updManifest = [ordered]@{
+            version  = $ver
+            platform = "windows-x86_64"
+            files    = [ordered]@{
+              "Upzip.exe"     = @{ sha256 = (Get-FileHash -Algorithm SHA256 -Path "$upd/Upzip.exe").Hash.ToLower(); size = (Get-Item "$upd/Upzip.exe").Length }
+              "upzip-cli.exe" = @{ sha256 = (Get-FileHash -Algorithm SHA256 -Path "$upd/upzip-cli.exe").Hash.ToLower(); size = (Get-Item "$upd/upzip-cli.exe").Length }
+            }
+          } | ConvertTo-Json -Depth 4
+          $updManifest | Set-Content -Encoding UTF8 "$upd/update-manifest.json"
+          Compress-Archive -Path "$upd/*" -DestinationPath "target/windows-portable/Upzip-$ver-win-x64-update.zip" -Force
+
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "target/windows-portable/Upzip-$ver-win-x64-portable.zip" "release-assets/"
+          Copy-Item "target/windows-portable/Upzip-$ver-win-x64-update.zip" "release-assets/"
           Copy-Item target/release/upzip.exe "release-assets/upzip.exe"
           Copy-Item target/release/upzip-cli.exe "release-assets/upzip-cli.exe"
 
@@ -251,7 +272,7 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate checksums
+      - name: Generate checksums & latest.json
         run: |
           set -euo pipefail
           cd release-assets
@@ -259,8 +280,71 @@ jobs:
           sha256sum \
             Upzip-*-macos-*.dmg \
             Upzip-*-macos-*.app.zip \
-            Upzip-*-win-x64-portable.zip > SHA256SUMS.txt
+            Upzip-*-macos-*-update.zip \
+            Upzip-*-win-x64-portable.zip \
+            Upzip-*-win-x64-update.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+          python3 - <<'PY'
+          import datetime, glob, hashlib, json, os
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = "${{ steps.tag.outputs.version }}"
+          base_dl = f"https://github.com/{repo}/releases/download/{tag}"
+
+          def meta(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 16), b""):
+                      h.update(chunk)
+              return os.path.basename(path), h.hexdigest(), os.path.getsize(path)
+
+          def first_match(pattern):
+              matches = sorted(glob.glob(pattern))
+              return matches[0] if matches else None
+
+          platforms = {}
+
+          win_upd = first_match("Upzip-*-win-x64-update.zip")
+          win_full = first_match("Upzip-*-win-x64-portable.zip")
+          if win_upd or win_full:
+              entry = {}
+              if win_upd:
+                  n, s, sz = meta(win_upd)
+                  entry.update({"update_asset": n, "update_url": f"{base_dl}/{n}", "update_sha256": s, "update_size": sz})
+              if win_full:
+                  n, s, sz = meta(win_full)
+                  entry.update({"full_asset": n, "full_url": f"{base_dl}/{n}", "full_sha256": s, "full_size": sz})
+              platforms["windows-x86_64"] = entry
+
+          for mac_arch, plat_key in [("macos-arm64", "darwin-aarch64"), ("macos-x64", "darwin-x86_64")]:
+              mac_upd = first_match(f"Upzip-*-{mac_arch}-update.zip")
+              mac_full = first_match(f"Upzip-*-{mac_arch}.app.zip") or first_match(f"Upzip-*-{mac_arch}.dmg")
+              if mac_upd or mac_full:
+                  entry = {}
+                  if mac_upd:
+                      n, s, sz = meta(mac_upd)
+                      entry.update({"update_asset": n, "update_url": f"{base_dl}/{n}", "update_sha256": s, "update_size": sz})
+                  if mac_full:
+                      n, s, sz = meta(mac_full)
+                      entry.update({"full_asset": n, "full_url": f"{base_dl}/{n}", "full_sha256": s, "full_size": sz})
+                  platforms[plat_key] = entry
+
+          manifest = {
+              "version": version,
+              "tag": tag,
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": f"Upzip {version}",
+              "platforms": platforms,
+          }
+          with open("latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+          print("Generated latest.json:")
+          print(json.dumps(manifest, indent=2, ensure_ascii=False))
+          PY
 
       - name: Write release notes
         run: |
@@ -274,8 +358,10 @@ jobs:
             echo '| 平台 | 文件 | 说明 |'
             echo '| --- | --- | --- |'
             echo "| macOS 12+ (Apple Silicon) | \`Upzip-${VERSION}-macos-*.dmg\` | 桌面安装镜像（拖入「应用程序」即可） |"
-            echo "| macOS 12+ (Apple Silicon) | \`Upzip-${VERSION}-macos-*.app.zip\` | 免镜像版 \`Upzip.app\` 压缩包 |"
-            echo "| Windows 10/11 (x64) | \`Upzip-${VERSION}-win-x64-portable.zip\` | 免安装便携包，含 \`Upzip.exe\` 与 \`upzip-cli.exe\` |"
+            echo "| macOS 12+ (Apple Silicon) | \`Upzip-${VERSION}-macos-*.app.zip\` | 免镜像版 \`Upzip.app\` 完整本体包 |"
+            echo "| macOS 更新包体 | \`Upzip-${VERSION}-macos-*-update.zip\` | 供应用内检查更新下载的更新包体 |"
+            echo "| Windows 10/11 (x64) | \`Upzip-${VERSION}-win-x64-portable.zip\` | 免安装便携本体包，含 \`Upzip.exe\` 与 \`upzip-cli.exe\` |"
+            echo "| Windows 更新包体 | \`Upzip-${VERSION}-win-x64-update.zip\` | 供应用内自动拉取更新的更新包体（配合 \`latest.json\`） |"
             echo
             echo '## 首次打开提示'
             echo
@@ -310,7 +396,10 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" \
               release-assets/Upzip-*-macos-*.dmg \
               release-assets/Upzip-*-macos-*.app.zip \
+              release-assets/Upzip-*-macos-*-update.zip \
               release-assets/Upzip-*-win-x64-portable.zip \
+              release-assets/Upzip-*-win-x64-update.zip \
+              release-assets/latest.json \
               release-assets/SHA256SUMS.txt \
               --clobber
             gh release edit "$GITHUB_REF_NAME" \
@@ -320,7 +409,10 @@ jobs:
             gh release create "$GITHUB_REF_NAME" \
               release-assets/Upzip-*-macos-*.dmg \
               release-assets/Upzip-*-macos-*.app.zip \
+              release-assets/Upzip-*-macos-*-update.zip \
               release-assets/Upzip-*-win-x64-portable.zip \
+              release-assets/Upzip-*-win-x64-update.zip \
+              release-assets/latest.json \
               release-assets/SHA256SUMS.txt \
               --title "Upzip ${VERSION}" \
               --notes-file release-notes.md \
