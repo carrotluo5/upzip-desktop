@@ -6,6 +6,7 @@ import {
   displayVersion,
   finishedPercent,
   isPasswordEmpty,
+  mergeOpenPayloads,
   passwordToSubmit,
 } from "../src/task-logic.ts";
 import { DEFAULT_SETTINGS } from "../src/types.ts";
@@ -40,4 +41,23 @@ test("version falls back to the bundled package version", () => {
 
 test("GUI defaults match upzip-core", () => {
   assert.equal(DEFAULT_SETTINGS.tryEmptyPassword, false);
+});
+
+test("mergeOpenPayloads coalesces Explorer bursts and deduplicates paths", () => {
+  assert.equal(mergeOpenPayloads([]), null);
+  assert.equal(
+    mergeOpenPayloads([{ paths: ["  ", ""], autoStart: true, layout: "smart", source: "右键菜单" }]),
+    null,
+  );
+
+  const merged = mergeOpenPayloads([
+    { paths: ["C:\\a.zip", "C:\\b.7z"], autoStart: false, layout: null, source: "单实例唤醒" },
+    { paths: ["C:\\b.7z", " C:\\c.rar "], autoStart: true, layout: "folder", source: "右键菜单" },
+  ]);
+  assert.deepEqual(merged, {
+    paths: ["C:\\a.zip", "C:\\b.7z", "C:\\c.rar"],
+    autoStart: true,
+    layout: "folder",
+    source: "单实例唤醒",
+  });
 });

@@ -91,6 +91,10 @@ export interface Settings {
   recursive: boolean;
   minFreeRatio: number;
   theme: ThemeMode;
+  doubleClickAutoExtract: boolean;
+  quickOpenFolder: boolean;
+  quickDeleteArchive: boolean;
+  quickCloseOnDone: boolean;
   settingsVersion?: number;
 }
 
@@ -148,6 +152,42 @@ export interface ApplyUpdateResult {
   mode: "restarting" | "manual_reveal";
   path: string | null;
   message: string;
+}
+
+export interface OpenPathsPayload {
+  paths: string[];
+  autoStart: boolean;
+  layout?: LayoutMode | null;
+  source: string;
+}
+
+export interface QuickOutcomeBrief {
+  path: string;
+  status: TaskStatus | null;
+  dest: string | null;
+  reason: string | null;
+  files: number;
+}
+
+export interface QuickDonePayload {
+  summary: Summary;
+  openTargets: string[];
+  deletedCount: number;
+  deleteErrors: string[];
+  outcomes: QuickOutcomeBrief[];
+}
+
+export interface IntegrationStatus {
+  platform: string;
+  contextMenuSupported: boolean;
+  contextMenuEnabled: boolean;
+  fileAssocSupported: boolean;
+  fileAssocEnabled: boolean;
+  fileAssocManagedByBundle: boolean;
+  needsPathRefresh: boolean;
+  registeredExe: string | null;
+  currentExe: string;
+  extensions: string[];
 }
 
 export interface Diagnostics {
@@ -224,6 +264,10 @@ export const DEFAULT_SETTINGS: Settings = {
   recursive: true,
   minFreeRatio: 1.1,
   theme: "system",
+  doubleClickAutoExtract: true,
+  quickOpenFolder: true,
+  quickDeleteArchive: false,
+  quickCloseOnDone: true,
   settingsVersion: 2,
 };
 

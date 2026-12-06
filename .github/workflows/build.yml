@@ -6,9 +6,10 @@
 #   - Java Oracle 的"真实样本全链路验证"依赖仓库外的官方 Java 源码树与真实样本，
 #     CI 无法运行；CI 只跑可离线回放的 verification/oracle/test-vectors.json
 #     （cargo test --workspace 已包含）。
-#   - Windows job 构建的是单 exe 便携 zip（GUI 用裸 cargo 构建，必须带
-#     --features custom-protocol，否则 exe 会连 devUrl localhost:1420 白屏）；
-#     这属于首次真机验证机会，若失败请以日志修配置，不要把步骤改成忽略错误。
+#   - Windows job 构建 NSIS 标准安装包（Upzip-<ver>-win-x64-setup.exe）与
+#     轻量更新包体（Upzip-<ver>-win-x64-update.zip）；安装包通过 nsis/hooks.nsh
+#     在安装时注册资源管理器右键菜单与格式关联（并可在应用内随时开关）。
+#     若需校验/验证，仍以在真实 Windows runner 运行结果为准。
 #   - 推送 v* tag 时，release job 会把两个平台在真实 runner 上构建出的产物
 #     上传到对应 GitHub Release。产物文件名按 tag 版本命名；若 tag 版本与
 #     Cargo.toml 版本不一致只发 warning（EXE/DMG 内部版本号仍是 Cargo.toml 的）。
@@ -106,9 +107,6 @@ jobs:
           cp "$DMG" "release-assets/Upzip-${VERSION}-${ARCH}.dmg"
           ditto -c -k --sequesterRsrc --keepParent \
             "target/release/bundle/macos/Upzip.app" \
-            "release-assets/Upzip-${VERSION}-${ARCH}.app.zip"
-          ditto -c -k --sequesterRsrc --keepParent \
-            "target/release/bundle/macos/Upzip.app" \
             "release-assets/Upzip-${VERSION}-${ARCH}-update.zip"
           cp target/release/upzip-cli release-assets/upzip-cli-macos
           ls -l release-assets
@@ -125,7 +123,7 @@ jobs:
           path: release-assets/*
 
   # ---------------------------------------------------------------------------
-  # Windows: 单测 + 单 exe 便携包（在真实 Windows runner 上构建）
+  # Windows: 单测 + NSIS 安装包 + 更新包体（在真实 Windows runner 上构建）
   # ---------------------------------------------------------------------------
   windows:
     name: Windows (x64)
@@ -173,16 +171,8 @@ jobs:
           }
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Build frontend
-        run: pnpm --dir gui build
-
       - name: Build CLI (release)
         run: cargo build --release -p upzip-cli
-
-      # 裸 cargo 构建 GUI 必须带 --features custom-protocol；否则 exe 使用 devUrl
-      # http://localhost:1420，在 CI/用户机器上白屏。
-      - name: Build GUI (release, custom-protocol)
-        run: cargo build --release -p upzip --features custom-protocol
 
       - name: CLI smoke test
         shell: pwsh
@@ -190,29 +180,28 @@ jobs:
           .\target\release\upzip-cli.exe --version
           .\target\release\upzip-cli.exe doctor
 
-      - name: Package single-exe portable zip
+      - name: Build Windows NSIS installer (tauri build --bundles nsis)
+        run: pnpm --dir gui tauri build --bundles nsis
+
+      - name: Stage Windows installer & update package
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $ver = "${{ steps.ver.outputs.version }}"
-          $pkg = "target/windows-portable/Upzip-$ver-win-x64-portable"
-          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-          Copy-Item target/release/upzip.exe "$pkg/Upzip.exe"
-          Copy-Item target/release/upzip-cli.exe "$pkg/upzip-cli.exe"
-          Copy-Item binaries/7z-LICENSE.txt "$pkg/7z-LICENSE.txt"
-          @(
-            "Upzip（智能批量解压）$ver — Windows x64 便携版（单 exe）",
-            "两个 exe 均已内嵌 7-Zip 25.01；首次运行解压到 %LOCALAPPDATA%\Upzip\embedded-7z\25.01-r1\（可用 UPZIP_7Z_CACHE_DIR 覆盖缓存根目录）。",
-            "要求 Windows 10/11 x64 + WebView2 Runtime；免安装；未签 Authenticode。"
-          ) | Set-Content -Encoding UTF8 "$pkg/README.txt"
-          $lines = foreach ($f in Get-ChildItem $pkg -File | Where-Object { $_.Name -ne 'SHA256SUMS' } | Sort-Object Name) {
-            "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLower(), $f.Name
+          $nsisFiles = @(Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*-setup.exe" | Sort-Object LastWriteTime -Descending)
+          if ($nsisFiles.Count -eq 0) {
+            throw "未找到 tauri build 产出的 NSIS 安装包 (*-setup.exe)"
           }
-          # 显式用 LF 换行：PowerShell 默认 CRLF，跨平台 sha256sum 会因行尾 \r 校验失败。
-          ($lines -join "`n") + "`n" | Set-Content -NoNewline -Encoding ASCII "$pkg/SHA256SUMS"
-          Compress-Archive -Path "$pkg/*" -DestinationPath "target/windows-portable/Upzip-$ver-win-x64-portable.zip" -Force
+          $setupSrc = $nsisFiles[0].FullName
+
+          $stage = "target/windows-installer"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $setupAsset = "Upzip-$ver-win-x64-setup.exe"
+          Copy-Item -Force $setupSrc "$stage/$setupAsset"
 
           # 同步构建精简更新包体（用于应用内从 GitHub Releases 自动更新）
-          $upd = "target/windows-portable/Upzip-$ver-win-x64-update"
+          $upd = "$stage/Upzip-$ver-win-x64-update"
+          Remove-Item -Recurse -Force $upd -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $upd | Out-Null
           Copy-Item target/release/upzip.exe "$upd/Upzip.exe"
           Copy-Item target/release/upzip-cli.exe "$upd/upzip-cli.exe"
@@ -225,15 +214,16 @@ jobs:
             }
           } | ConvertTo-Json -Depth 4
           $updManifest | Set-Content -Encoding UTF8 "$upd/update-manifest.json"
-          Compress-Archive -Path "$upd/*" -DestinationPath "target/windows-portable/Upzip-$ver-win-x64-update.zip" -Force
+          Compress-Archive -Path "$upd/*" -DestinationPath "$stage/Upzip-$ver-win-x64-update.zip" -Force
 
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          Copy-Item "target/windows-portable/Upzip-$ver-win-x64-portable.zip" "release-assets/"
-          Copy-Item "target/windows-portable/Upzip-$ver-win-x64-update.zip" "release-assets/"
+          Copy-Item "$stage/$setupAsset" "release-assets/$setupAsset"
+          Copy-Item "$stage/Upzip-$ver-win-x64-update.zip" "release-assets/"
           Copy-Item target/release/upzip.exe "release-assets/upzip.exe"
           Copy-Item target/release/upzip-cli.exe "release-assets/upzip-cli.exe"
+          Get-ChildItem release-assets | Select-Object Name, Length
 
-      - name: Upload Windows portable artifacts
+      - name: Upload Windows installer artifacts
         uses: actions/upload-artifact@v4
         with:
           name: upzip-windows
@@ -279,9 +269,8 @@ jobs:
           ls -l Upzip-*
           sha256sum \
             Upzip-*-macos-*.dmg \
-            Upzip-*-macos-*.app.zip \
             Upzip-*-macos-*-update.zip \
-            Upzip-*-win-x64-portable.zip \
+            Upzip-*-win-x64-setup.exe \
             Upzip-*-win-x64-update.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -307,7 +296,7 @@ jobs:
           platforms = {}
 
           win_upd = first_match("Upzip-*-win-x64-update.zip")
-          win_full = first_match("Upzip-*-win-x64-portable.zip")
+          win_full = first_match("Upzip-*-win-x64-setup.exe")
           if win_upd or win_full:
               entry = {}
               if win_upd:
@@ -320,7 +309,7 @@ jobs:
 
           for mac_arch, plat_key in [("macos-arm64", "darwin-aarch64"), ("macos-x64", "darwin-x86_64")]:
               mac_upd = first_match(f"Upzip-*-{mac_arch}-update.zip")
-              mac_full = first_match(f"Upzip-*-{mac_arch}.app.zip") or first_match(f"Upzip-*-{mac_arch}.dmg")
+              mac_full = first_match(f"Upzip-*-{mac_arch}.dmg")
               if mac_upd or mac_full:
                   entry = {}
                   if mac_upd:
@@ -358,15 +347,14 @@ jobs:
             echo '| 平台 | 文件 | 说明 |'
             echo '| --- | --- | --- |'
             echo "| macOS 12+ (Apple Silicon) | \`Upzip-${VERSION}-macos-*.dmg\` | 桌面安装镜像（拖入「应用程序」即可） |"
-            echo "| macOS 12+ (Apple Silicon) | \`Upzip-${VERSION}-macos-*.app.zip\` | 免镜像版 \`Upzip.app\` 完整本体包 |"
             echo "| macOS 更新包体 | \`Upzip-${VERSION}-macos-*-update.zip\` | 供应用内检查更新下载的更新包体 |"
-            echo "| Windows 10/11 (x64) | \`Upzip-${VERSION}-win-x64-portable.zip\` | 免安装便携本体包，含 \`Upzip.exe\` 与 \`upzip-cli.exe\` |"
+            echo "| Windows 10/11 (x64) | \`Upzip-${VERSION}-win-x64-setup.exe\` | 标准安装包（安装时自动添加右键菜单与格式关联，支持应用内随时开关） |"
             echo "| Windows 更新包体 | \`Upzip-${VERSION}-win-x64-update.zip\` | 供应用内自动拉取更新的更新包体（配合 \`latest.json\`） |"
             echo
             echo '## 首次打开提示'
             echo
-            echo '- **macOS**：当前包未做开发者签名与公证，首次打开若被拦截，请**右键应用 →「打开」**（或在系统设置「隐私与安全性」点击「仍要打开」）。macOS 发行包仅包含图形界面。'
-            echo '- **Windows**：解压即可直接运行 `Upzip.exe`（桌面端）或 `upzip-cli.exe`（命令行），均已内嵌 7-Zip 25.01；未做代码签名，若弹出 SmartScreen 请选择「仍要运行」（Windows 10 需安装 WebView2 Runtime）。'
+            echo '- **macOS**：当前包未做开发者签名与公证，首次打开若被拦截，请**右键应用 →「打开」**（或在系统设置「隐私与安全性」点击「仍要打开」）。支持在「设置 → 系统集成」启用访达快速操作；macOS 发行包仅包含图形界面。'
+            echo "- **Windows**：运行 \`Upzip-${VERSION}-win-x64-setup.exe\` 安装后即可使用，自动注册资源管理器右键菜单与常见压缩格式关联（可在应用「设置 → 系统集成」中随时调整），且已内嵌 7-Zip 25.01；未做代码签名，若弹出 SmartScreen 请选择「更多信息 → 仍要运行」（Windows 10 需安装 WebView2 Runtime）。"
             echo
             echo '## SHA-256 校验和'
             echo
@@ -395,9 +383,8 @@ jobs:
             echo "release $GITHUB_REF_NAME 已存在，改为覆盖上传"
             gh release upload "$GITHUB_REF_NAME" \
               release-assets/Upzip-*-macos-*.dmg \
-              release-assets/Upzip-*-macos-*.app.zip \
               release-assets/Upzip-*-macos-*-update.zip \
-              release-assets/Upzip-*-win-x64-portable.zip \
+              release-assets/Upzip-*-win-x64-setup.exe \
               release-assets/Upzip-*-win-x64-update.zip \
               release-assets/latest.json \
               release-assets/SHA256SUMS.txt \
@@ -408,9 +395,8 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" \
               release-assets/Upzip-*-macos-*.dmg \
-              release-assets/Upzip-*-macos-*.app.zip \
               release-assets/Upzip-*-macos-*-update.zip \
-              release-assets/Upzip-*-win-x64-portable.zip \
+              release-assets/Upzip-*-win-x64-setup.exe \
               release-assets/Upzip-*-win-x64-update.zip \
               release-assets/latest.json \
               release-assets/SHA256SUMS.txt \

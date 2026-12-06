@@ -4,7 +4,7 @@
   <p><strong>拖入即解的现代极简桌面批量解压工具</strong></p>
   <p>自动识别压缩格式、分卷、伪装容器与 Paranoia v4 <code>.enc</code> 加密文件，并按本地密码库把多层嵌套压缩包一次解到底。</p>
   <p>
-    <a href="#下载与安装v051">下载 v0.5.1</a> ·
+    <a href="#下载与安装v060">下载 v0.6.0</a> ·
     <a href="#界面一览">界面一览</a> ·
     <a href="#核心特性">核心特性</a> ·
     <a href="#快速上手">快速上手</a> ·
@@ -31,37 +31,38 @@
 
 ### 解压与解密引擎
 - **常见格式全覆盖**：支持 `zip` / `7z` / `rar` / `tar` / `gz` / `xz` / `bz2` / `cab` / `iso` 等 7-Zip 支持的格式。
-- **自动拼合分卷**：自动识别 `.7z.001`、`.zip.001`、`.part1.rar` 与 `.enc` 分卷并归并到同一任务。
+- **自动拼合分卷**：自动识别 `.7z.001`、`.zip.001`、`.part1.rar`、老式 `.r00` / `.z01` 与 `.enc` 分卷并归并到同一任务，并对 `.tar.gz` / `.tar.xz` / `.tar.bz2` / `.tar.zst` 双后缀压缩包自动去掉双层扩展名命名输出目录。
 - **伪装包与自解压**：能从图片/音视频等伪装头后面剥离出真实压缩包；对自解压 EXE 默认仅安全解析，不运行可执行文件。
 - **Paranoia v4（`.enc`）解密**：原生解密 Paranoia File Encryption v4（SSEFE）AES-256 容器，解出的内层压缩包会继续级联解包。
 - **多层嵌套与智能试密码**：默认最多自动拆解 4 层嵌套，每层独立匹配密码（依次尝试 `-p` / 环境变量 / 本地密码库 / 注释提示）。
 - **文档容器保护**：默认不再继续拆开 `.docx`、`.xlsx`、`.jar`、`.apk` 等以 ZIP 封装的成品文件，避免把文档拆成 XML（需要时可开启展开选项或 `--force-documents`）。
 
-### 现代极简桌面体验（v0.5.0）
+### 现代极简桌面体验（v0.6.0）
 - **单画布拖放工作流**：打开即拖放，支持文件与文件夹混入；可在底部栏一键切换输出目录与「拖入自动开始」。
+- **双击智能解压与独立进度小窗**：可在「设置」开启「双击直接开始智能解压」；通过双击关联文件或右键菜单触发解压时，可弹出 Bandizip 风格的紧凑独立进度条小窗，窗内支持实时开关「解压后打开文件夹」「完成后移至回收站」和「成功后自动关闭」。
+- **系统集成与单实例队列**：Windows 标准安装包安装时自动注册资源管理器右键菜单（「Upzip 解压」子菜单）与 18 种常见格式关联（卸载时自动清理，设置内可随时开关）；macOS `.app` 内声明常见格式关联并支持一键安装「访达 → 快速操作」右键菜单；多次双击/右键会自动追加到现有实例队列。
 - **浅色 / 深色 / 跟随系统**：干净的浅色与深色配色系统，Windows 采用一体化单行无边框顶栏，macOS 保留原生交通灯。
 - **抽屉式辅助面板**：密码库、实时运行日志、即时保存设置均以右侧滑出抽屉呈现，不遮挡主画布与顶部控制区。
 - **行内即时输密码**：遇到密码库未命中的任务时，可在该条目下直接展开输入框重试并选择是否记住。
-- **按需连接 GitHub Releases 检查更新**：在设置面板手动检查新版、校对 SHA-256 哈希并在 Windows 上自动替换重启。
+- **按需连接 GitHub Releases 检查更新**：在设置面板手动检查新版、校对 SHA-256 哈希并在 Windows 上自动启动升级包或重装覆盖。
 
 > **边界与不做什么**：不提供加密或打包功能；不支持旧版 Paranoia v3 与 `PFTEREC1` 恢复容器；解压与试密全程完全离线，仅在设置中手动点击检查更新时访问 GitHub Releases。
 
-## 下载与安装（v0.5.1）
+## 下载与安装（v0.6.0）
 
-前往 [GitHub Releases](https://github.com/carrotluo5/upzip-desktop/releases/tag/v0.5.1) 下载对应平台产物：
+前往 [GitHub Releases](https://github.com/carrotluo5/upzip-desktop/releases/tag/v0.6.0) 下载对应平台产物：
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| macOS 12+（Apple Silicon） | [`Upzip-0.5.1-macos-arm64.dmg`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-macos-arm64.dmg) | 桌面安装镜像（拖入「应用程序」即可） |
-| macOS 12+（Apple Silicon） | [`Upzip-0.5.1-macos-arm64.app.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-macos-arm64.app.zip) | 免镜像版 `.app` 完整本体包 |
-| macOS 更新包体 | [`Upzip-0.5.1-macos-arm64-update.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-macos-arm64-update.zip) | 供应用内检查更新下载的更新包体 |
-| Windows 10/11（x64） | [`Upzip-0.5.1-win-x64-portable.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-win-x64-portable.zip) | 免安装便携本体包，含 `Upzip.exe` 与 `upzip-cli.exe` |
-| Windows 更新包体 | [`Upzip-0.5.1-win-x64-update.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-win-x64-update.zip) | 供应用内检查更新自动替换的更新包体 |
-| 更新清单与校验 | [`latest.json`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/latest.json) · [`SHA256SUMS.txt`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/SHA256SUMS.txt) | 版本更新清单与全部产物的 SHA-256 校验和 |
+| macOS 12+（Apple Silicon） | [`Upzip-0.6.0-macos-arm64.dmg`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/Upzip-0.6.0-macos-arm64.dmg) | 桌面安装镜像（拖入「应用程序」即可） |
+| macOS 更新包体 | [`Upzip-0.6.0-macos-arm64-update.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/Upzip-0.6.0-macos-arm64-update.zip) | 供应用内检查更新下载的更新包体 |
+| Windows 10/11（x64） | [`Upzip-0.6.0-win-x64-setup.exe`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/Upzip-0.6.0-win-x64-setup.exe) | 标准安装包（安装时自动添加右键菜单与格式关联，可在设置中随时开关） |
+| Windows 更新包体 | [`Upzip-0.6.0-win-x64-update.zip`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/Upzip-0.6.0-win-x64-update.zip) | 供应用内检查更新自动替换的更新包体 |
+| 更新清单与校验 | [`latest.json`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/latest.json) · [`SHA256SUMS.txt`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/SHA256SUMS.txt) | 版本更新清单与全部产物的 SHA-256 校验和 |
 
 **首次打开提示**：
-- **macOS**：当前包仅做本地 ad-hoc 签名、未公证，首次打开若提示无法验证，请**右键应用 → 选择「打开」**（或在系统设置「隐私与安全性」中点击「仍要打开」）。
-- **Windows**：未签 Authenticode，首次运行若弹出 SmartScreen 提示请选择「仍要运行」；Windows 10 若缺少运行环境需安装 Microsoft WebView2 Runtime（Windows 11 通常自带）。首次启动会在 `%LOCALAPPDATA%\Upzip` 自动释放并缓存内嵌的 7-Zip 25.01。
+- **macOS**：当前包仅做本地 ad-hoc 签名、未公证，首次打开若提示无法验证，请**右键应用 → 选择「打开」**（或在系统设置「隐私与安全性」中点击「仍要打开」）。可在应用「设置 → 系统集成」中一键安装访达快速操作。
+- **Windows**：运行 [`Upzip-0.6.0-win-x64-setup.exe`](https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/Upzip-0.6.0-win-x64-setup.exe) 完成当前用户安装，安装过程会自动写入资源管理器右键菜单与格式关联（后续可在「设置 → 系统集成」中随时调整）。未签 Authenticode，若弹出 SmartScreen 提示请选择「更多信息 → 仍要运行」；Windows 10 若缺少运行环境需安装 Microsoft WebView2 Runtime（Windows 11 通常自带）。首次启动会在 `%LOCALAPPDATA%\Upzip` 自动释放并缓存内嵌的 7-Zip 25.01。
 
 ## 快速上手
 
@@ -73,7 +74,7 @@
 
 ### 命令行（`upzip-cli`）
 
-Windows 便携包内已自带 `upzip-cli.exe`；macOS 需从源码编译（`cargo build --release -p upzip-cli`）。
+Windows 更新包体内含 `upzip-cli.exe`；各平台也可按需从源码编译（`cargo build --release -p upzip-cli`）。
 
 ```bash
 # 环境自检 / 识别格式 / 查看 .enc 头信息
@@ -117,7 +118,7 @@ upzip-cli cleanup-staging --root ~/Downloads
 - **密码明文存储**：密码库仅为方便日常批量试密，并非加密保险箱，**请勿在公共/共享电脑上存放重要密码**。
 - **7-Zip 密码传递**：macOS/Linux 默认通过标准输入（`stdin`）向 7-Zip 子进程传密；Windows 默认通过命令行参数（`-p`）传递，同机其他进程理论上可能在进程列表中看到。
 - **7-Zip 子进程安全**：软件绝不会执行解出的文件，但处理未知/不可信压缩包时仍存在 7-Zip 解析风险，请谨慎对待来源不明的文件。
-- **验证边界**：macOS 与 Windows 的 CI 构建及工作区单测已验证；Windows 便携包 CLI 自检（`upzip-cli.exe doctor`）已验证，桌面端更新流程在无新版线上测试环境前未做真机端到端覆盖升级演示。
+- **验证边界**：macOS 与 Windows 的 CI 构建及工作区单测已验证；Windows NSIS 安装包构建、工作区单测与 CLI 自检（`upzip-cli.exe doctor`）已验证，桌面端更新流程在无新版线上测试环境前未做真机端到端覆盖升级演示。
 - **旧版迁移**：`v0.4.0` 由原名 **Unparanoia** 更名为 **Upzip**，首次启动会自动导入旧配置目录与密码库。
 
 ## 从源码构建
@@ -131,7 +132,7 @@ cargo build --release -p upzip-cli    # 仅编译命令行工具
 pnpm --dir gui tauri dev              # 启动前端 + Tauri 热重载开发模式
 ```
 
-真 Windows 本机构建脚本见 `scripts/build-windows.ps1`（加 `-Portable` 参数可同步生成便携本体包、更新包体与 `latest.json`）。更多细节与开发文档：
+真 Windows 本机构建脚本见 `scripts/build-windows.ps1`（默认生成 NSIS 安装包、更新包体与 `latest.json`，传 `-Portable` 可切换便携包）。更多细节与开发文档：
 - [docs/BUILD.md](docs/BUILD.md) / [docs/WINDOWS_BUILD.md](docs/WINDOWS_BUILD.md) — 构建与打包说明
 - [docs/OUTPUT-LAYOUT.md](docs/OUTPUT-LAYOUT.md) — 输出目录、冲突策略与临时目录清理规则
 - [docs/FORMAT.md](docs/FORMAT.md) — Paranoia v4 文件头格式与 KDF 参数

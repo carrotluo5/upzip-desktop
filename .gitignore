@@ -3,6 +3,7 @@ target/
 **/target/
 dist/
 build/
+/upzip/
 /desktop-release/
 *.app/
 *.dmg

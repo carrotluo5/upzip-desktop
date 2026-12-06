@@ -228,7 +228,7 @@ impl Engine {
                 bail!(
                     TaskStatus::Skipped,
                     format!(
-                        "分卷压缩包：请添加第一卷（.001 / .part1.rar）；期望首卷：{}",
+                        "分卷压缩包：请添加第一卷/主卷（.001 / .part1.rar / .rar / .zip）；期望首卷：{}",
                         family.expected_first_name()
                     )
                 );
@@ -301,6 +301,15 @@ impl Engine {
                             );
                         }
                     }
+                }
+                if let Some(missing) = family.missing_continuation_hint() {
+                    bail!(
+                        TaskStatus::Failed,
+                        format!(
+                            "分卷压缩包缺少后续卷：{missing}（已找到 {} 卷）",
+                            family.volume_count()
+                        )
+                    );
                 }
                 // zip/rar expose no count before listing: a failed listing plus a
                 // split header is the best signal available.
@@ -2627,6 +2636,123 @@ mod tests {
                 assert!(!dest.join("word").exists());
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn legacy_z01_split_archive_extracts_end_to_end() {
+        let Ok(seven_zip) = SevenZip::locate(None) else {
+            eprintln!("7-Zip not available; skipping legacy .z01 split test");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "upzip-z01-e2e-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let payload = vec![0x5Au8; 64 * 1024];
+        std::fs::write(dir.join("data.bin"), &payload).unwrap();
+        assert!(std::process::Command::new(&seven_zip.exe)
+            .args(["a", "-tzip", "-mx=0", "single.zip", "data.bin"])
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success());
+
+        // Split single.zip into a real 2-volume WinZip split family:
+        // demo.z01 (PK\x07\x08 + local header/data) + demo.zip (CD + EOCD).
+        let raw = std::fs::read(dir.join("single.zip")).unwrap();
+        let cd_pos = raw
+            .windows(4)
+            .rposition(|w| w == b"PK\x01\x02")
+            .expect("CD header");
+        let eocd_pos = raw
+            .windows(4)
+            .rposition(|w| w == b"PK\x05\x06")
+            .expect("EOCD header");
+
+        let mut part0 = Vec::with_capacity(4 + cd_pos);
+        part0.extend_from_slice(b"PK\x07\x08");
+        part0.extend_from_slice(&raw[..cd_pos]);
+
+        let mut cd = raw[cd_pos..eocd_pos].to_vec();
+        cd[34..36].copy_from_slice(&0u16.to_le_bytes()); // disk number start = 0
+        cd[42..46].copy_from_slice(&4u32.to_le_bytes()); // relative offset = 4
+
+        let mut eocd = raw[eocd_pos..].to_vec();
+        eocd[4..6].copy_from_slice(&1u16.to_le_bytes()); // this disk = 1
+        eocd[6..8].copy_from_slice(&1u16.to_le_bytes()); // cd start disk = 1
+        eocd[8..10].copy_from_slice(&1u16.to_le_bytes()); // entries on disk = 1
+        eocd[10..12].copy_from_slice(&1u16.to_le_bytes()); // total entries = 1
+        eocd[12..16].copy_from_slice(&(cd.len() as u32).to_le_bytes());
+        eocd[16..20].copy_from_slice(&0u32.to_le_bytes()); // cd offset = 0 inside demo.zip
+
+        let mut part1 = Vec::with_capacity(cd.len() + eocd.len());
+        part1.extend_from_slice(&cd);
+        part1.extend_from_slice(&eocd);
+
+        let demo_z01 = dir.join("demo.z01");
+        let demo_zip = dir.join("demo.zip");
+        std::fs::write(&demo_z01, &part0).unwrap();
+        std::fs::write(&demo_zip, &part1).unwrap();
+        std::fs::remove_file(dir.join("single.zip")).unwrap();
+        std::fs::remove_file(dir.join("data.bin")).unwrap();
+
+        // 1. Batch run given [demo.z01, demo.zip] collapses to 1 task and extracts cleanly.
+        let out_batch = dir.join("out-batch");
+        std::fs::create_dir_all(&out_batch).unwrap();
+        let cfg = RunConfig {
+            output_root: Some(out_batch.clone()),
+            jobs: 1,
+            nested: false,
+            skip_processed: false,
+            processed_path: Some(dir.join("processed.json")),
+            ..Default::default()
+        };
+        let engine = std::sync::Arc::new(Engine::new(SevenZip::new(seven_zip.exe.clone()), cfg));
+        let summary = crate::queue::run_batch(
+            engine,
+            vec![demo_z01.clone(), demo_zip.clone()],
+            CancelToken::new(),
+            std::sync::Arc::new(PauseGate::new()),
+            std::sync::Arc::new(|_| {}),
+        )
+        .await;
+        assert_eq!(summary.total, 1, "expected 1 grouped task: {summary:?}");
+        assert_eq!(summary.success, 1, "expected batch success: {summary:?}");
+        assert_eq!(std::fs::read(out_batch.join("data.bin")).unwrap(), payload);
+
+        // 2. Starting directly from demo.z01 while demo.zip sits alongside also succeeds.
+        let out_cont = dir.join("out-cont");
+        std::fs::create_dir_all(&out_cont).unwrap();
+        let cfg2 = RunConfig {
+            output_root: Some(out_cont.clone()),
+            jobs: 1,
+            nested: false,
+            skip_processed: false,
+            processed_path: Some(dir.join("processed2.json")),
+            ..Default::default()
+        };
+        let engine2 = Engine::new(seven_zip, cfg2);
+        let outcome = engine2
+            .process_file(
+                1,
+                &demo_z01,
+                &CancelToken::new(),
+                &PauseGate::new(),
+                &mut |_| {},
+            )
+            .await;
+        assert_eq!(
+            outcome.status,
+            Some(TaskStatus::Success),
+            "reason: {:?} warnings: {:?}",
+            outcome.reason,
+            outcome.warnings
+        );
+        assert_eq!(outcome.related_paths.len(), 2);
+        assert_eq!(std::fs::read(out_cont.join("data.bin")).unwrap(), payload);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

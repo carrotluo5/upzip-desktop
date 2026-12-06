@@ -32,6 +32,10 @@ pub enum ThemeMode {
     Dark,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -65,6 +69,19 @@ pub struct Settings {
     pub min_free_ratio: f64,
     /// GUI colour theme (system / light / dark). Not part of `RunConfig`.
     pub theme: ThemeMode,
+    /// Launch independent progress popup and smart-extract immediately when
+    /// opening an associated archive via double-click.
+    #[serde(default = "default_true")]
+    pub double_click_auto_extract: bool,
+    /// Open destination folder after quick-extract succeeds.
+    #[serde(default = "default_true")]
+    pub quick_open_folder: bool,
+    /// Move source archive(s) to Recycle Bin / Trash after quick-extract succeeds.
+    #[serde(default)]
+    pub quick_delete_archive: bool,
+    /// Automatically close the quick-extract popup on clean completion.
+    #[serde(default = "default_true")]
+    pub quick_close_on_done: bool,
     /// Persisted settings schema version (see [`SETTINGS_VERSION`]).
     ///
     /// Missing in files written before v0.3.2 → `0` (field-level serde
@@ -94,6 +111,10 @@ impl Default for Settings {
             recursive: base.recursive,
             min_free_ratio: base.min_free_ratio,
             theme: ThemeMode::System,
+            double_click_auto_extract: true,
+            quick_open_folder: true,
+            quick_delete_archive: false,
+            quick_close_on_done: true,
             settings_version: SETTINGS_VERSION,
         }
     }
@@ -237,6 +258,10 @@ mod tests {
         assert_eq!(s.conflict, ConflictPolicy::Rename);
         assert_eq!(s.layout, LayoutPolicy::Smart);
         assert!((s.min_free_ratio - 1.1).abs() < f64::EPSILON);
+        assert!(s.double_click_auto_extract);
+        assert!(s.quick_open_folder);
+        assert!(!s.quick_delete_archive);
+        assert!(s.quick_close_on_done);
     }
 
     #[test]
@@ -252,14 +277,22 @@ mod tests {
         );
         // A file without the version field reports 0 until it is loaded/migrated.
         assert_eq!(s.settings_version, 0);
-        // Untouched fields use the default.
+        // Untouched fields use the default (including new quick-extract fields).
         assert!(s.strip_junk);
         assert_eq!(s.conflict, ConflictPolicy::Rename);
+        assert!(s.double_click_auto_extract);
+        assert!(s.quick_open_folder);
+        assert!(!s.quick_delete_archive);
+        assert!(s.quick_close_on_done);
         // Serialized keys stay camelCase for the GUI bridge.
         let out = serde_json::to_string(&s).unwrap();
         assert!(out.contains("\"outputRoot\""));
         assert!(out.contains("\"maxDepth\""));
         assert!(out.contains("\"skipProcessed\""));
+        assert!(out.contains("\"doubleClickAutoExtract\""));
+        assert!(out.contains("\"quickOpenFolder\""));
+        assert!(out.contains("\"quickDeleteArchive\""));
+        assert!(out.contains("\"quickCloseOnDone\""));
         assert!(!out.contains("output_root"));
     }
 
@@ -271,11 +304,19 @@ mod tests {
         s.jobs = 5;
         s.output_root = Some(dir.join("out"));
         s.max_depth = 2;
+        s.double_click_auto_extract = false;
+        s.quick_open_folder = false;
+        s.quick_delete_archive = true;
+        s.quick_close_on_done = false;
         s.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
         assert_eq!(loaded.jobs, 5);
         assert_eq!(loaded.max_depth, 2);
         assert_eq!(loaded.output_root, s.output_root);
+        assert!(!loaded.double_click_auto_extract);
+        assert!(!loaded.quick_open_folder);
+        assert!(loaded.quick_delete_archive);
+        assert!(!loaded.quick_close_on_done);
         assert_eq!(loaded.settings_version, SETTINGS_VERSION);
         // Corrupt / missing files never panic.
         fs::write(&path, b"{not json").unwrap();

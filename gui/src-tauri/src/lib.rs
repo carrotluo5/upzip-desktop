@@ -39,7 +39,10 @@ use upzip_unpack_core::{
 
 pub const EVENT_TASK: &str = "upzip://event";
 pub const EVENT_DONE: &str = "upzip://done";
+pub const EVENT_OPEN_PATHS: &str = "upzip://open-paths";
 
+mod integration;
+mod quick;
 mod updater;
 
 /// Sub-directory of the configuration directory that holds the persistent log.
@@ -57,9 +60,9 @@ static LOG_LOCK: Mutex<()> = Mutex::new(());
 /// Resolved bundled 7-Zip binary + its reported version (resolved once at
 /// startup; `None` when no binary could be found at all).
 #[derive(Clone, Debug)]
-struct SevenZipInfo {
-    exe: PathBuf,
-    version: String,
+pub(crate) struct SevenZipInfo {
+    pub(crate) exe: PathBuf,
+    pub(crate) version: String,
 }
 
 pub struct AppState {
@@ -73,13 +76,25 @@ pub struct AppState {
     cancel: Mutex<CancelToken>,
     gate: Arc<PauseGate>,
     summary: Mutex<Option<Summary>>,
-    settings: Mutex<Settings>,
-    /// Files this process was launched with (Finder "Open With" / argv).
-    startup_paths: Mutex<Vec<String>>,
+    pub(crate) settings: Mutex<Settings>,
+    /// Queued path open requests received before the frontend finishes mounting.
+    pending_open_requests: Mutex<Vec<OpenPathsPayload>>,
+    /// Flips to true once the frontend drains initial open requests and listens
+    /// for `EVENT_OPEN_PATHS`.
+    frontend_ready: AtomicBool,
+    /// Independent quick-extract popup state.
+    pub(crate) quick: quick::QuickState,
 }
 
 impl AppState {
-    fn new(sevenzip: Option<SevenZipInfo>, settings: Settings, startup_paths: Vec<String>) -> Self {
+    fn new(
+        sevenzip: Option<SevenZipInfo>,
+        settings: Settings,
+        pending_open_requests: Vec<OpenPathsPayload>,
+        quick_pending: Vec<OpenPathsPayload>,
+    ) -> Self {
+        let quick = quick::QuickState::new(&settings);
+        *lock(&quick.pending_open) = quick_pending;
         Self {
             started_at: Instant::now(),
             sevenzip: Mutex::new(sevenzip),
@@ -89,31 +104,206 @@ impl AppState {
             gate: Arc::new(PauseGate::new()),
             summary: Mutex::new(None),
             settings: Mutex::new(settings),
-            startup_paths: Mutex::new(startup_paths),
+            pending_open_requests: Mutex::new(pending_open_requests),
+            frontend_ready: AtomicBool::new(false),
+            quick,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenMode {
+    DoubleClick,
+    ContextExtract,
+    Queue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenPathsPayload {
+    pub paths: Vec<String>,
+    pub auto_start: bool,
+    pub layout: Option<String>,
+    pub source: String,
+    pub mode: OpenMode,
+}
+
+pub fn should_route_to_quick(mode: OpenMode, settings: &Settings, main_visible: bool) -> bool {
+    match mode {
+        OpenMode::Queue => false,
+        OpenMode::DoubleClick => settings.double_click_auto_extract,
+        OpenMode::ContextExtract => !main_visible,
+    }
+}
+
+pub fn parse_open_args(
+    args: &[String],
+    cwd: Option<&std::path::Path>,
+    default_source: &str,
+) -> Option<OpenPathsPayload> {
+    let mut auto_start = false;
+    let mut layout: Option<String> = None;
+    let mut source = default_source.to_string();
+    let mut mode = OpenMode::DoubleClick;
+    let mut paths: Vec<String> = Vec::new();
+    let mut only_paths = false;
+
+    for raw in args {
+        if !only_paths {
+            if raw == "--" {
+                only_paths = true;
+                continue;
+            }
+            match raw.as_str() {
+                "--open" => {
+                    mode = OpenMode::DoubleClick;
+                    continue;
+                }
+                "--queue" => {
+                    mode = OpenMode::Queue;
+                    source = "右键菜单".to_string();
+                    continue;
+                }
+                "--extract" => {
+                    mode = OpenMode::ContextExtract;
+                    auto_start = true;
+                    layout = Some("smart".to_string());
+                    source = "右键菜单".to_string();
+                    continue;
+                }
+                "--extract-folder" => {
+                    mode = OpenMode::ContextExtract;
+                    auto_start = true;
+                    layout = Some("folder".to_string());
+                    source = "右键菜单".to_string();
+                    continue;
+                }
+                "--extract-direct" => {
+                    mode = OpenMode::ContextExtract;
+                    auto_start = true;
+                    layout = Some("direct".to_string());
+                    source = "右键菜单".to_string();
+                    continue;
+                }
+                "--auto-start" => {
+                    auto_start = true;
+                    continue;
+                }
+                _ if raw.starts_with('-') => continue,
+                _ => {}
+            }
+        }
+        let candidate = PathBuf::from(raw);
+        let resolved = if candidate.is_relative() {
+            match cwd {
+                Some(base) if !base.as_os_str().is_empty() => base.join(&candidate),
+                _ => candidate,
+            }
+        } else {
+            candidate
+        };
+        if resolved.exists() {
+            let text = display_path(&resolved);
+            if !paths.contains(&text) {
+                paths.push(text);
+            }
+        }
+    }
+
+    if paths.is_empty() {
+        None
+    } else {
+        Some(OpenPathsPayload {
+            paths,
+            auto_start,
+            layout,
+            source,
+            mode,
+        })
+    }
+}
+
+pub(crate) fn focus_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn prepare_quick_payload(mut payload: OpenPathsPayload) -> OpenPathsPayload {
+    if payload.mode == OpenMode::DoubleClick {
+        payload.auto_start = true;
+        if payload.layout.is_none() {
+            payload.layout = Some("smart".to_string());
+        }
+        payload.source = "双击打开".to_string();
+    }
+    payload
+}
+
+fn route_incoming_open(app: &AppHandle, payload: OpenPathsPayload) {
+    let main_visible = app
+        .get_webview_window("main")
+        .and_then(|win| win.is_visible().ok())
+        .unwrap_or(false);
+    let settings = lock(&app.state::<AppState>().settings).clone();
+    if should_route_to_quick(payload.mode, &settings, main_visible) {
+        let quick_payload = prepare_quick_payload(payload.clone());
+        match quick::deliver_quick_open(app, quick_payload) {
+            Ok(()) => return,
+            Err(error) => {
+                append_log_line(&format!("打开快速解压窗口失败，回退主窗口：{error}"));
+            }
+        }
+    }
+    focus_main_window(app);
+    deliver_open_paths(app, payload);
+}
+
+fn deliver_open_paths(app: &AppHandle, payload: OpenPathsPayload) {
+    if payload.paths.is_empty() {
+        return;
+    }
+    append_log_line(&format!(
+        "外部打开（{}）：收到 {} 个路径（auto_start={}，layout={}）",
+        payload.source,
+        payload.paths.len(),
+        payload.auto_start,
+        payload.layout.as_deref().unwrap_or("-")
+    ));
+    let state = app.state::<AppState>();
+    if state.frontend_ready.load(Ordering::SeqCst) {
+        if let Err(error) = app.emit(EVENT_OPEN_PATHS, &payload) {
+            append_log_line(&format!("推送外部打开路径失败，转入待处理队列：{error}"));
+            lock(&state.pending_open_requests).push(payload);
+        }
+    } else {
+        lock(&state.pending_open_requests).push(payload);
     }
 }
 
 /// Lock without propagating poisoning: a panic in a previous batch must not
 /// turn every subsequent command into a hard error.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Resets `running` unless disarmed once the worker actually owns the flag.
-struct RunningGuard<'a> {
+pub(crate) struct RunningGuard<'a> {
     flag: &'a AtomicBool,
     armed: bool,
 }
 
 impl<'a> RunningGuard<'a> {
-    fn new(flag: &'a AtomicBool) -> Self {
+    pub(crate) fn new(flag: &'a AtomicBool) -> Self {
         Self { flag, armed: true }
     }
 
-    fn disarm(mut self) {
+    pub(crate) fn disarm(mut self) {
         self.armed = false;
     }
 }
@@ -165,8 +355,52 @@ fn locate_sevenzip() -> Result<SevenZipInfo, String> {
     })
 }
 
-fn display_path(path: &std::path::Path) -> String {
+pub(crate) fn display_path(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+pub(crate) fn ensure_sevenzip(state: &AppState) -> Result<SevenZipInfo, String> {
+    let current = lock(&state.sevenzip).clone();
+    match current {
+        Some(info) => Ok(info),
+        None => match locate_sevenzip() {
+            Ok(info) => {
+                *lock(&state.sevenzip) = Some(info.clone());
+                Ok(info)
+            }
+            Err(error) => {
+                append_log_line(&format!("无法定位 7-Zip：{error}"));
+                Err(error)
+            }
+        },
+    }
+}
+
+pub(crate) fn build_password_pool(
+    one_time: Option<&str>,
+    remember: bool,
+) -> Result<Vec<String>, String> {
+    let one_time_password = one_time.filter(|password| !password.is_empty());
+    if remember {
+        if let Some(password) = one_time_password {
+            core_add_password(password).map_err(|error| format!("保存密码失败：{error}"))?;
+        }
+    }
+    let mut passwords: Vec<String> = one_time_password.map(str::to_string).into_iter().collect();
+    match core_load_passwords() {
+        Ok(stored) => {
+            for password in stored {
+                if !passwords.contains(&password) {
+                    passwords.push(password);
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("[upzip-gui] 读取密码库失败：{error}");
+            append_log_line(&format!("读取密码库失败：{error}"));
+        }
+    }
+    Ok(passwords)
 }
 
 // ---------------------------------------------------------------- logging
@@ -252,7 +486,7 @@ fn try_append_log_line(line: &str) -> std::io::Result<()> {
 }
 
 /// Best-effort log write used outside command handlers: never fails the caller.
-fn append_log_line(line: &str) {
+pub(crate) fn append_log_line(line: &str) {
     if let Err(error) = try_append_log_line(line) {
         eprintln!("[upzip-gui] 写日志失败：{error}");
     }
@@ -280,7 +514,7 @@ fn task_status_name(status: &TaskStatus) -> &'static str {
 }
 
 /// One log line per task event: the variant name plus its diagnostic fields.
-fn describe_task_event(event: &TaskEvent) -> String {
+pub(crate) fn describe_task_event(event: &TaskEvent) -> String {
     match event {
         TaskEvent::TaskQueued { id, path, size } => {
             format!("queued id={id} path={} size={size}", display_path(path))
@@ -448,7 +682,23 @@ fn app_info(state: State<'_, AppState>) -> AppInfo {
 
 #[tauri::command]
 fn startup_paths(state: State<'_, AppState>) -> Vec<String> {
-    lock(&state.startup_paths).clone()
+    let requests = lock(&state.pending_open_requests);
+    let mut paths = Vec::new();
+    for req in requests.iter() {
+        for p in &req.paths {
+            if !paths.contains(p) {
+                paths.push(p.clone());
+            }
+        }
+    }
+    paths
+}
+
+#[tauri::command]
+fn take_pending_open_paths(state: State<'_, AppState>) -> Vec<OpenPathsPayload> {
+    state.frontend_ready.store(true, Ordering::SeqCst);
+    let mut pending = lock(&state.pending_open_requests);
+    std::mem::take(&mut *pending)
 }
 
 /// Expand dropped paths (files + folders) into the queue list. The configured
@@ -523,22 +773,7 @@ fn start_batch(
         }
     }
 
-    let sevenzip = {
-        let current = lock(&state.sevenzip).clone();
-        match current {
-            Some(info) => info,
-            None => match locate_sevenzip() {
-                Ok(info) => {
-                    *lock(&state.sevenzip) = Some(info.clone());
-                    info
-                }
-                Err(error) => {
-                    append_log_line(&format!("无法定位 7-Zip：{error}"));
-                    return Err(error);
-                }
-            },
-        }
-    };
+    let sevenzip = ensure_sevenzip(&state)?;
     append_log_line(&format!(
         "7-Zip：{}（版本 {}，来源 {}）",
         display_path(&sevenzip.exe),
@@ -548,26 +783,7 @@ fn start_batch(
 
     // Password pool: this run's one-off password first, then the stored list
     // (de-duplicated, so the one-off entry never appears twice).
-    let one_time_password = req.password.clone().filter(|password| !password.is_empty());
-    if req.remember_password {
-        if let Some(password) = one_time_password.as_deref() {
-            core_add_password(password).map_err(|error| format!("保存密码失败：{error}"))?;
-        }
-    }
-    let mut passwords: Vec<String> = one_time_password.into_iter().collect();
-    match core_load_passwords() {
-        Ok(stored) => {
-            for password in stored {
-                if !passwords.contains(&password) {
-                    passwords.push(password);
-                }
-            }
-        }
-        Err(error) => {
-            eprintln!("[upzip-gui] 读取密码库失败：{error}");
-            append_log_line(&format!("读取密码库失败：{error}"));
-        }
-    }
+    let passwords = build_password_pool(req.password.as_deref(), req.remember_password)?;
     append_log_line(&format!(
         "密码池：{} 个候选（不记录密码内容）",
         passwords.len()
@@ -754,14 +970,20 @@ fn settings_get(state: State<'_, AppState>) -> Settings {
     lock(&state.settings).clone()
 }
 
+pub(crate) fn apply_window_theme_to(win: &tauri::WebviewWindow, theme: &unpack::settings::ThemeMode) {
+    let target = match theme {
+        unpack::settings::ThemeMode::Light => Some(tauri::Theme::Light),
+        unpack::settings::ThemeMode::Dark => Some(tauri::Theme::Dark),
+        unpack::settings::ThemeMode::System => None,
+    };
+    let _ = win.set_theme(target);
+}
+
 fn apply_window_theme(app: &AppHandle, theme: &unpack::settings::ThemeMode) {
-    if let Some(win) = app.get_webview_window("main") {
-        let target = match theme {
-            unpack::settings::ThemeMode::Light => Some(tauri::Theme::Light),
-            unpack::settings::ThemeMode::Dark => Some(tauri::Theme::Dark),
-            unpack::settings::ThemeMode::System => None,
-        };
-        let _ = win.set_theme(target);
+    for label in ["main", quick::QUICK_WINDOW_LABEL] {
+        if let Some(win) = app.get_webview_window(label) {
+            apply_window_theme_to(&win, theme);
+        }
     }
 }
 
@@ -771,7 +993,9 @@ fn settings_set(app: AppHandle, state: State<'_, AppState>, settings: Settings) 
         .save()
         .map_err(|error| format!("保存设置失败：{error}"))?;
     apply_window_theme(&app, &settings.theme);
-    *lock(&state.settings) = settings;
+    state.quick.sync_from_settings(&settings);
+    *lock(&state.settings) = settings.clone();
+    let _ = app.emit(quick::EVENT_SETTINGS_CHANGED, &settings);
     Ok(())
 }
 
@@ -1091,7 +1315,32 @@ fn forget_processed(state: State<'_, AppState>) -> Result<usize, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(res) = integration::handle_cli_maintenance_args(&raw_args) {
+        match res {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("[upzip-gui] 系统集成维护失败：{error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let args = argv.get(1..).unwrap_or(&[]);
+            let cwd_path = (!cwd.trim().is_empty()).then(|| std::path::Path::new(&cwd));
+            match parse_open_args(args, cwd_path, "单实例唤醒") {
+                Some(payload) => route_incoming_open(app, payload),
+                None => focus_main_window(app),
+            }
+        }));
+    }
+
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let sevenzip = match locate_sevenzip() {
@@ -1112,13 +1361,26 @@ pub fn run() {
             if let Err(error) = std::fs::create_dir_all(log_dir()) {
                 eprintln!("[upzip-gui] 无法创建日志目录：{error}");
             }
-            // Cold-start "Open With" arguments. Tauri/macOS injects flags such
-            // as `-psn_0_...`; anything starting with '-' is not a file.
-            let startup_paths: Vec<String> = std::env::args()
-                .skip(1)
-                .filter(|arg| !arg.starts_with('-'))
-                .filter(|arg| std::path::Path::new(arg).exists())
-                .collect();
+            // Cold-start "Open With" / Double-click / Explorer context-menu arguments.
+            let startup_args: Vec<String> = std::env::args().skip(1).collect();
+            let cwd_owned = std::env::current_dir().ok();
+            let initial_open = parse_open_args(&startup_args, cwd_owned.as_deref(), "启动参数");
+            let route_quick = initial_open
+                .as_ref()
+                .map(|p| should_route_to_quick(p.mode, &settings, false))
+                .unwrap_or(false);
+            let (pending_open_requests, quick_pending, initial_count) = match initial_open {
+                Some(payload) => {
+                    let cnt = payload.paths.len();
+                    if route_quick {
+                        (Vec::new(), vec![prepare_quick_payload(payload)], cnt)
+                    } else {
+                        (vec![payload], Vec::new(), cnt)
+                    }
+                }
+                None => (Vec::new(), Vec::new(), 0),
+            };
+
             append_log_line(&format!(
                 "应用启动：版本 {}，os {}，arch {}，pid {}",
                 env!("CARGO_PKG_VERSION"),
@@ -1145,18 +1407,36 @@ pub fn run() {
                 )),
                 None => append_log_line("7-Zip：启动时未找到（首次批量任务时会重试）"),
             }
-            append_log_line(&format!("启动文件参数：{} 个", startup_paths.len()));
-            apply_window_theme(app.handle(), &settings.theme);
+            append_log_line(&format!(
+                "启动文件参数：{initial_count} 个（quick={route_quick}）"
+            ));
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_decorations(false);
             }
-            app.manage(AppState::new(sevenzip, settings, startup_paths));
+            let theme = settings.theme;
+            app.manage(AppState::new(
+                sevenzip,
+                settings,
+                pending_open_requests,
+                quick_pending,
+            ));
+            apply_window_theme(app.handle(), &theme);
+            if route_quick {
+                if let Err(error) = quick::ensure_quick_window(app.handle()) {
+                    eprintln!("[upzip-gui] 创建快速解压窗口失败，回退主窗口：{error}");
+                    append_log_line(&format!("创建快速解压窗口失败，回退主窗口：{error}"));
+                    focus_main_window(app.handle());
+                }
+            } else {
+                focus_main_window(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
             startup_paths,
+            take_pending_open_paths,
             expand_paths,
             inspect_file,
             start_batch,
@@ -1184,12 +1464,61 @@ pub fn run() {
             updater::download_update,
             updater::apply_update,
             updater::open_release_page,
+            integration::integration_status,
+            integration::set_context_menu,
+            integration::set_file_associations,
+            integration::refresh_integrations,
+            integration::open_default_apps_settings,
+            quick::quick_take_pending,
+            quick::quick_start,
+            quick::quick_pause,
+            quick::quick_resume,
+            quick::quick_cancel,
+            quick::quick_update_options,
+            quick::open_folder_target,
+            quick::show_main_window,
         ]);
 
-    if let Err(error) = builder.run(tauri::generate_context!()) {
-        eprintln!("[upzip-gui] 应用启动失败：{error}");
-        std::process::exit(1);
-    }
+    let app = match builder.build(tauri::generate_context!()) {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("[upzip-gui] 应用构建失败：{error}");
+            std::process::exit(1);
+        }
+    };
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = event {
+            let mut paths = Vec::new();
+            for url in urls {
+                if let Ok(path) = url.to_file_path() {
+                    if path.exists() {
+                        let text = display_path(&path);
+                        if !paths.contains(&text) {
+                            paths.push(text);
+                        }
+                    }
+                }
+            }
+            if !paths.is_empty() {
+                route_incoming_open(
+                    app_handle,
+                    OpenPathsPayload {
+                        paths,
+                        auto_start: false,
+                        layout: None,
+                        source: "打开方式".to_string(),
+                        mode: OpenMode::DoubleClick,
+                    },
+                );
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app_handle, event);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1208,5 +1537,77 @@ mod tests {
     fn shorten_only_appends_ellipsis_when_cut() {
         assert_eq!(shorten("abc", 5), "abc");
         assert_eq!(shorten("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn parse_open_args_handles_context_menu_flags_and_relative_paths() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "upzip-open-args-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_a = dir.join("a.zip");
+        let file_dash = dir.join("-odd.zip");
+        std::fs::write(&file_a, b"x").unwrap();
+        std::fs::write(&file_dash, b"y").unwrap();
+
+        let args = vec![
+            "-psn_0_12345".into(),
+            "--extract-folder".into(),
+            "a.zip".into(),
+            "missing.zip".into(),
+            "--".into(),
+            "-odd.zip".into(),
+        ];
+        let parsed = parse_open_args(&args, Some(&dir), "单实例唤醒").unwrap();
+        assert!(parsed.auto_start);
+        assert_eq!(parsed.layout.as_deref(), Some("folder"));
+        assert_eq!(parsed.source, "右键菜单");
+        assert_eq!(
+            parsed.paths,
+            vec![display_path(&file_a), display_path(&file_dash)]
+        );
+
+        let direct = parse_open_args(
+            &["--extract-direct".into(), "a.zip".into()],
+            Some(&dir),
+            "启动参数",
+        )
+        .unwrap();
+        assert!(direct.auto_start);
+        assert_eq!(direct.layout.as_deref(), Some("direct"));
+
+        let plain = parse_open_args(&["a.zip".into()], Some(&dir), "单实例唤醒").unwrap();
+        assert!(!plain.auto_start);
+        assert_eq!(plain.layout, None);
+        assert_eq!(plain.source, "单实例唤醒");
+        assert_eq!(plain.mode, OpenMode::DoubleClick);
+
+        let open_flag =
+            parse_open_args(&["--open".into(), "a.zip".into()], Some(&dir), "启动参数").unwrap();
+        assert_eq!(open_flag.mode, OpenMode::DoubleClick);
+        assert!(!open_flag.auto_start);
+
+        let queue_flag =
+            parse_open_args(&["--queue".into(), "a.zip".into()], Some(&dir), "单实例唤醒").unwrap();
+        assert_eq!(queue_flag.mode, OpenMode::Queue);
+        assert_eq!(queue_flag.source, "右键菜单");
+
+        let mut settings = Settings::default();
+        assert!(should_route_to_quick(OpenMode::DoubleClick, &settings, false));
+        assert!(should_route_to_quick(OpenMode::DoubleClick, &settings, true));
+        assert!(should_route_to_quick(OpenMode::ContextExtract, &settings, false));
+        assert!(!should_route_to_quick(OpenMode::ContextExtract, &settings, true));
+        assert!(!should_route_to_quick(OpenMode::Queue, &settings, false));
+
+        settings.double_click_auto_extract = false;
+        assert!(!should_route_to_quick(OpenMode::DoubleClick, &settings, false));
+
+        assert!(parse_open_args(&["-psn_0_1".into(), "nope.zip".into()], Some(&dir), "x").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

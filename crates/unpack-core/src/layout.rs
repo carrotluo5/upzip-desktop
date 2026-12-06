@@ -27,18 +27,44 @@ pub fn is_junk_name(name: &str) -> bool {
     )
 }
 
+const COMPOUND_TAR_EXTS: &[&str] = &[
+    "gz", "gzip", "xz", "bz2", "bzip2", "zst", "zstd", "lzma", "lz", "lz4", "z", "br",
+];
+
+fn strip_compound_tar_stem(file_name: &str) -> Option<&str> {
+    let lower = file_name.to_ascii_lowercase();
+    let inner = match lower.strip_suffix(".enc") {
+        Some(stem) => &file_name[..stem.len()],
+        None => file_name,
+    };
+    let (before_comp, comp) = inner.rsplit_once('.')?;
+    if !COMPOUND_TAR_EXTS
+        .iter()
+        .any(|ext| comp.eq_ignore_ascii_case(ext))
+    {
+        return None;
+    }
+    let (stem, tar_ext) = before_comp.rsplit_once('.')?;
+    if !tar_ext.eq_ignore_ascii_case("tar") || stem.is_empty() {
+        return None;
+    }
+    Some(stem)
+}
+
 /// Sanitised archive base name: "示例 A.mp4" -> "示例 A".
 ///
 /// Split families collapse to the family stem so every volume maps to one output
-/// folder: "3138.7z.001" -> "3138", "x.part1.rar" -> "x", and SSEFE-encrypted
-/// volumes ("3138.7z.001.enc") likewise.
+/// folder: "3138.7z.001" -> "3138", "x.part1.rar" -> "x", "demo.z01" -> "demo",
+/// "demo.r00" -> "demo", and SSEFE-encrypted volumes ("3138.7z.001.enc") likewise.
+/// Compound `.tar.<comp>` archives strip both suffixes (`foo.tar.gz` -> `foo`).
 pub fn archive_stem(archive: &Path) -> String {
-    if let Some(volume) = archive
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(crate::split::parse_volume_name)
-    {
-        return sanitize_component(&volume.stem());
+    if let Some(name) = archive.file_name().and_then(|name| name.to_str()) {
+        if let Some(volume) = crate::split::parse_volume_name(name) {
+            return sanitize_component(&volume.stem());
+        }
+        if let Some(stem) = strip_compound_tar_stem(name) {
+            return sanitize_component(stem);
+        }
     }
     let stem = archive
         .file_stem()
@@ -338,9 +364,28 @@ mod tests {
         assert_eq!(archive_stem(Path::new("/tmp/3138.7z.001.enc")), "3138");
         assert_eq!(archive_stem(Path::new("/tmp/x.part1.rar")), "x");
         assert_eq!(archive_stem(Path::new("/tmp/x.part12.rar")), "x");
+        assert_eq!(archive_stem(Path::new("/tmp/demo.r00")), "demo");
+        assert_eq!(archive_stem(Path::new("/tmp/demo.z01")), "demo");
+        assert_eq!(archive_stem(Path::new("/tmp/demo.z01.enc")), "demo");
         // Non-volume names keep the old behaviour (SSEFE containers included).
         assert_eq!(archive_stem(Path::new("/tmp/sample.enc")), "sample");
         assert_eq!(archive_stem(Path::new("/tmp/a.zip")), "a");
+    }
+
+    #[test]
+    fn archive_stem_strips_compound_tar_suffixes() {
+        assert_eq!(archive_stem(Path::new("/tmp/foo.tar.gz")), "foo");
+        assert_eq!(archive_stem(Path::new("/tmp/foo.tar.xz")), "foo");
+        assert_eq!(archive_stem(Path::new("/tmp/foo.tar.bz2")), "foo");
+        assert_eq!(archive_stem(Path::new("/tmp/foo.tar.zst")), "foo");
+        assert_eq!(archive_stem(Path::new("/tmp/foo.TAR.GZ")), "foo");
+        assert_eq!(
+            archive_stem(Path::new("/tmp/my.app.v1.2.tar.gz")),
+            "my.app.v1.2"
+        );
+        assert_eq!(archive_stem(Path::new("/tmp/foo.tar.gz.enc")), "foo");
+        // Degenerate `.tar.gz` with empty stem keeps `.tar` rather than empty string.
+        assert_eq!(archive_stem(Path::new("/tmp/.tar.gz")), ".tar");
     }
 
     #[test]

@@ -5,13 +5,12 @@
 //!    (no GitHub REST rate limits). If missing or unparseable (e.g. older
 //!    releases), it falls back to `api.github.com/repos/<repo>/releases/latest`.
 //! 2. `download_update` streams the selected platform asset (`*-update.zip`
-//!    preferred, falling back to `*-portable.zip` / `.app.zip` / `.dmg`) into
-//!    `<local_data_dir>/Upzip/updates/` while computing SHA-256 and emitting
+//!    preferred, falling back to `*-setup.exe` / `*-portable.zip` / `.dmg` / `.app.zip`)
+//!    into `<local_data_dir>/Upzip/updates/` while computing SHA-256 and emitting
 //!    `upzip://update-progress`.
-//! 3. `apply_update` extracts and verifies the executable on Windows, spawns a
-//!    detached helper that waits for this PID to exit, swaps the binaries,
-//!    relaunches the updated app, and asks Tauri to exit cleanly. On macOS it
-//!    reveals the downloaded archive in Finder.
+//! 3. `apply_update` handles both `.zip` update packages (in-place binary swap +
+//!    auto-relaunch) and `.exe` NSIS installers (launches installer and exits)
+//!    on Windows; on macOS it reveals the downloaded archive in Finder.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -403,6 +402,16 @@ fn pick_github_asset<'a>(assets: &'a [GithubAsset], platform_key: &str) -> Optio
             if let Some(a) = find(&|n| n.contains("win") && n.contains("update") && n.ends_with(".zip")) {
                 return Some((a, "update"));
             }
+            if let Some(a) = find(&|n| {
+                n.contains("win")
+                    && (n.contains("setup") || n.contains("nsis"))
+                    && n.ends_with(".exe")
+            }) {
+                return Some((a, "full"));
+            }
+            if let Some(a) = find(&|n| n.contains("win") && n.ends_with(".exe")) {
+                return Some((a, "full"));
+            }
             if let Some(a) = find(&|n| n.contains("win") && n.contains("portable") && n.ends_with(".zip")) {
                 return Some((a, "full"));
             }
@@ -421,13 +430,16 @@ fn pick_github_asset<'a>(assets: &'a [GithubAsset], platform_key: &str) -> Optio
             if let Some(a) = find(&|n| n.contains("macos") && n.contains("update") && n.ends_with(".zip")) {
                 return Some((a, "update"));
             }
+            if let Some(a) = find(&|n| n.contains("macos") && n.contains(arch_hint) && n.ends_with(".dmg")) {
+                return Some((a, "full"));
+            }
+            if let Some(a) = find(&|n| n.contains("macos") && n.ends_with(".dmg")) {
+                return Some((a, "full"));
+            }
             if let Some(a) = find(&|n| n.contains("macos") && n.contains(arch_hint) && n.ends_with(".app.zip")) {
                 return Some((a, "full"));
             }
             if let Some(a) = find(&|n| n.contains("macos") && n.ends_with(".app.zip")) {
-                return Some((a, "full"));
-            }
-            if let Some(a) = find(&|n| n.contains("macos") && n.ends_with(".dmg")) {
                 return Some((a, "full"));
             }
             None
@@ -744,6 +756,32 @@ pub async fn apply_update(app: AppHandle, package_path: String) -> Result<ApplyU
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+        let is_exe_installer = pkg
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+        if is_exe_installer {
+            verify_pe_magic(&pkg)?;
+            std::process::Command::new(&pkg)
+                .spawn()
+                .map_err(|e| format!("启动新版安装程序失败：{e}"))?;
+            crate::append_log_line(&format!(
+                "已启动新版安装程序并准备退出：{}",
+                pkg.to_string_lossy()
+            ));
+            let app_exit = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(160)).await;
+                app_exit.exit(0);
+            });
+            return Ok(ApplyUpdateResult {
+                mode: "restarting".to_string(),
+                path: Some(package_path),
+                message: "已启动新版安装程序，正在关闭当前应用…".to_string(),
+            });
+        }
+
         let current_exe =
             std::env::current_exe().map_err(|e| format!("无法定位当前程序路径：{e}"))?;
         let target_dir = current_exe
@@ -939,27 +977,77 @@ mod tests {
     }
 
     #[test]
-    fn github_asset_picker_prefers_update_zip_then_full_portable() {
-        let assets = vec![
-            GithubAsset {
-                name: "Upzip-0.4.2-win-x64-portable.zip".into(),
-                browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.4.2/Upzip-0.4.2-win-x64-portable.zip".into(),
-                size: 8000,
-            },
-            GithubAsset {
-                name: "Upzip-0.4.2-win-x64-update.zip".into(),
-                browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.4.2/Upzip-0.4.2-win-x64-update.zip".into(),
-                size: 5000,
-            },
-        ];
+    fn github_asset_picker_prefers_update_zip_then_setup_exe_then_portable() {
+        let setup_exe = GithubAsset {
+            name: "Upzip-0.5.2-win-x64-setup.exe".into(),
+            browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.2/Upzip-0.5.2-win-x64-setup.exe".into(),
+            size: 12000,
+        };
+        let portable_zip = GithubAsset {
+            name: "Upzip-0.5.2-win-x64-portable.zip".into(),
+            browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.2/Upzip-0.5.2-win-x64-portable.zip".into(),
+            size: 8000,
+        };
+        let update_zip = GithubAsset {
+            name: "Upzip-0.5.2-win-x64-update.zip".into(),
+            browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.2/Upzip-0.5.2-win-x64-update.zip".into(),
+            size: 5000,
+        };
+        let assets = vec![portable_zip.clone(), setup_exe.clone(), update_zip.clone()];
         let (picked, kind) = pick_github_asset(&assets, "windows-x86_64").unwrap();
-        assert_eq!(picked.name, "Upzip-0.4.2-win-x64-update.zip");
+        assert_eq!(picked.name, "Upzip-0.5.2-win-x64-update.zip");
         assert_eq!(kind, "update");
 
-        let only_portable = vec![assets[0].clone()];
+        let only_setup_and_portable = vec![portable_zip.clone(), setup_exe];
+        let (picked_setup, kind_setup) =
+            pick_github_asset(&only_setup_and_portable, "windows-x86_64").unwrap();
+        assert_eq!(picked_setup.name, "Upzip-0.5.2-win-x64-setup.exe");
+        assert_eq!(kind_setup, "full");
+
+        let only_portable = vec![portable_zip];
         let (picked2, kind2) = pick_github_asset(&only_portable, "windows-x86_64").unwrap();
-        assert_eq!(picked2.name, "Upzip-0.4.2-win-x64-portable.zip");
+        assert_eq!(picked2.name, "Upzip-0.5.2-win-x64-portable.zip");
         assert_eq!(kind2, "full");
+    }
+
+    #[test]
+    fn github_asset_picker_macos_prefers_update_zip_then_arch_dmg_then_legacy_app_zip() {
+        let arm_dmg = GithubAsset {
+            name: "Upzip-0.6.0-macos-arm64.dmg".into(),
+            browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/Upzip-0.6.0-macos-arm64.dmg".into(),
+            size: 6_500_000,
+        };
+        let x64_dmg = GithubAsset {
+            name: "Upzip-0.6.0-macos-x64.dmg".into(),
+            browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/Upzip-0.6.0-macos-x64.dmg".into(),
+            size: 6_600_000,
+        };
+        let legacy_app_zip = GithubAsset {
+            name: "Upzip-0.5.1-macos-arm64.app.zip".into(),
+            browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.5.1/Upzip-0.5.1-macos-arm64.app.zip".into(),
+            size: 6_200_000,
+        };
+        let update_zip = GithubAsset {
+            name: "Upzip-0.6.0-macos-arm64-update.zip".into(),
+            browser_download_url: "https://github.com/carrotluo5/upzip-desktop/releases/download/v0.6.0/Upzip-0.6.0-macos-arm64-update.zip".into(),
+            size: 6_100_000,
+        };
+
+        let all = vec![x64_dmg.clone(), legacy_app_zip.clone(), arm_dmg.clone(), update_zip];
+        let (picked_upd, kind_upd) = pick_github_asset(&all, "darwin-aarch64").unwrap();
+        assert_eq!(picked_upd.name, "Upzip-0.6.0-macos-arm64-update.zip");
+        assert_eq!(kind_upd, "update");
+
+        let no_upd = vec![x64_dmg, legacy_app_zip.clone(), arm_dmg];
+        let (picked_dmg, kind_dmg) = pick_github_asset(&no_upd, "darwin-aarch64").unwrap();
+        assert_eq!(picked_dmg.name, "Upzip-0.6.0-macos-arm64.dmg");
+        assert_eq!(kind_dmg, "full");
+
+        let only_legacy = vec![legacy_app_zip];
+        let (picked_legacy, kind_legacy) =
+            pick_github_asset(&only_legacy, "darwin-aarch64").unwrap();
+        assert_eq!(picked_legacy.name, "Upzip-0.5.1-macos-arm64.app.zip");
+        assert_eq!(kind_legacy, "full");
     }
 
     #[test]

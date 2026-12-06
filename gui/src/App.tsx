@@ -10,7 +10,9 @@ import {
   DEFAULT_SETTINGS,
   Detection,
   EMPTY_COUNTS,
+  LayoutMode,
   LiveCounts,
+  OpenPathsPayload,
   REQUEUE,
   Settings,
   StartRequest,
@@ -39,6 +41,7 @@ import {
   displayVersion,
   finishedPercent,
   isPasswordEmpty,
+  mergeOpenPayloads,
   passwordToSubmit,
 } from "./task-logic";
 import {
@@ -132,6 +135,10 @@ export default function App() {
   const batchKeysRef = useRef<string[]>([]);
   const runningRef = useRef<boolean>(false);
   const autoStartRef = useRef<boolean>(autoStart);
+  const settingsRef = useRef<Settings>(settings);
+  const pendingAutoRunRef = useRef<{ keys: string[]; layout: LayoutMode | null } | null>(null);
+  const openBurstBufferRef = useRef<OpenPathsPayload[]>([]);
+  const openBurstTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     tasksRef.current = tasks;
@@ -144,6 +151,10 @@ export default function App() {
   useEffect(() => {
     autoStartRef.current = autoStart;
   }, [autoStart]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
 
   // The backend already writes every TaskEvent into upzip.log, so lines that
   // only mirror backend events pass `persist = false` instead of duplicating
@@ -305,7 +316,8 @@ export default function App() {
 
   const changeTheme = useCallback(
     async (theme: ThemeMode) => {
-      const next: Settings = { ...settings, theme };
+      const next: Settings = { ...settingsRef.current, theme };
+      settingsRef.current = next;
       setSettings(next);
       applyTheme(theme);
       try {
@@ -317,7 +329,7 @@ export default function App() {
         setToast("保存主题失败: " + text);
       }
     },
-    [settings, pushLog],
+    [pushLog],
   );
 
   const changeAutoStart = useCallback(
@@ -332,6 +344,7 @@ export default function App() {
 
   const saveSettings = useCallback(
     async (next: Settings, silent = false) => {
+      settingsRef.current = next;
       setSettings(next);
       applyTheme(next.theme);
       try {
@@ -383,7 +396,7 @@ export default function App() {
         setToast("已有批次正在运行");
         return;
       }
-      const effective: Settings = { ...settings, ...(options?.settingsOverride ?? {}) };
+      const effective: Settings = { ...settingsRef.current, ...(options?.settingsOverride ?? {}) };
       const useOverridePw = options?.passwordOverride !== undefined;
       const submittedPw = useOverridePw
         ? (options.passwordOverride ?? null)
@@ -431,7 +444,7 @@ export default function App() {
         setToast("启动失败: " + text);
       }
     },
-    [settings, password, rememberPassword, pushLog, loadPasswords],
+    [password, rememberPassword, pushLog, loadPasswords],
   );
 
   const startPathsRef = useRef(startPaths);
@@ -440,7 +453,11 @@ export default function App() {
   }, [startPaths]);
 
   const addRaw = useCallback(
-    async (raw: string[], source: string) => {
+    async (
+      raw: string[],
+      source: string,
+      options?: { forceAutoStart?: boolean; layoutOverride?: LayoutMode | null },
+    ) => {
       if (raw.length === 0) return;
       try {
         const expanded = asPathList(await invoke<unknown>("expand_paths", { paths: raw }));
@@ -455,21 +472,44 @@ export default function App() {
           return;
         }
         setDrawer(null);
-        setToast(
-          "已加入 " +
-            result.added +
-            " 个文件" +
-            (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : ""),
-        );
+        const shouldAutoStart = Boolean(options?.forceAutoStart || autoStartRef.current);
+        const layoutOverride = options?.layoutOverride ?? null;
+
+        if (shouldAutoStart && runningRef.current && result.activeKeys.length > 0) {
+          const prev = pendingAutoRunRef.current;
+          const mergedKeys = Array.from(
+            new Set([...(prev?.keys ?? []), ...result.activeKeys]),
+          );
+          pendingAutoRunRef.current = {
+            keys: mergedKeys,
+            layout: layoutOverride ?? prev?.layout ?? null,
+          };
+          setToast(
+            "已追加 " +
+              result.activeKeys.length +
+              " 个文件到队列，当前批次完成后将自动开始",
+          );
+        } else {
+          setToast(
+            "已加入 " +
+              result.added +
+              " 个文件" +
+              (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : ""),
+          );
+        }
         pushLog(
           source +
             "：新增 " +
             result.added +
             " 个" +
-            (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : ""),
+            (result.requeued > 0 ? "，重新排队 " + result.requeued + " 个" : "") +
+            (layoutOverride ? "（布局：" + layoutOverride + "）" : ""),
         );
-        if (autoStartRef.current && !runningRef.current && result.activeKeys.length > 0) {
-          void startPathsRef.current(result.activeKeys);
+        if (shouldAutoStart && !runningRef.current && result.activeKeys.length > 0) {
+          void startPathsRef.current(
+            result.activeKeys,
+            layoutOverride ? { settingsOverride: { layout: layoutOverride } } : undefined,
+          );
         }
       } catch (error) {
         const text = errText(error);
@@ -478,6 +518,27 @@ export default function App() {
       }
     },
     [addPaths, pushLog],
+  );
+
+  const enqueueIncomingOpen = useCallback(
+    (payload: OpenPathsPayload) => {
+      if (!payload || !Array.isArray(payload.paths) || payload.paths.length === 0) return;
+      openBurstBufferRef.current.push(payload);
+      if (openBurstTimerRef.current != null) {
+        window.clearTimeout(openBurstTimerRef.current);
+      }
+      openBurstTimerRef.current = window.setTimeout(() => {
+        openBurstTimerRef.current = null;
+        const batch = openBurstBufferRef.current.splice(0);
+        const merged = mergeOpenPayloads(batch);
+        if (!merged) return;
+        void addRaw(merged.paths, merged.source, {
+          forceAutoStart: merged.autoStart,
+          layoutOverride: merged.layout ?? null,
+        });
+      }, 220);
+    },
+    [addRaw],
   );
 
   const queuedTasks = useMemo(() => tasks.filter((t) => t.phase === "queued"), [tasks]);
@@ -572,6 +633,15 @@ export default function App() {
   }, [retryableTasks, startPaths]);
 
   const removeTask = useCallback((key: string) => {
+    if (pendingAutoRunRef.current) {
+      pendingAutoRunRef.current = {
+        ...pendingAutoRunRef.current,
+        keys: pendingAutoRunRef.current.keys.filter((k) => k !== key),
+      };
+      if (pendingAutoRunRef.current.keys.length === 0) {
+        pendingAutoRunRef.current = null;
+      }
+    }
     setTasks((prev) => prev.filter((t) => t.key !== key));
   }, []);
 
@@ -632,6 +702,7 @@ export default function App() {
       if (!ok) return;
     }
     idKey.current.clear();
+    pendingAutoRunRef.current = null;
     setTasks([]);
     setSummary(null);
     setLive({ ...EMPTY_COUNTS });
@@ -797,6 +868,7 @@ export default function App() {
 
   useEffect(() => {
     let disposed = false;
+    let unlistenOpen: null | (() => void) = null;
     (async () => {
       try {
         const appInfo = await invoke<AppInfo>("app_info");
@@ -806,7 +878,10 @@ export default function App() {
       }
       try {
         const loaded = normalizeSettings(await invoke<Partial<Settings>>("settings_get"));
-        if (!disposed) setSettings(loaded);
+        if (!disposed) {
+          settingsRef.current = loaded;
+          setSettings(loaded);
+        }
       } catch (error) {
         pushLog("settings_get 失败: " + errText(error));
       }
@@ -823,14 +898,6 @@ export default function App() {
         /* ignore */
       }
       try {
-        const startup = asPathList(await invoke<unknown>("startup_paths"));
-        if (!disposed && startup.length > 0) {
-          await addRaw(startup, "启动参数");
-        }
-      } catch {
-        /* ignore */
-      }
-      try {
         const state = await invoke<BatchState>("batch_state");
         if (!disposed) {
           if (state.running) {
@@ -843,11 +910,61 @@ export default function App() {
       } catch {
         /* ignore */
       }
+      try {
+        const unlisten = await listen<OpenPathsPayload>("upzip://open-paths", (event) => {
+          if (!disposed) enqueueIncomingOpen(event.payload);
+        });
+        if (disposed) unlisten();
+        else unlistenOpen = unlisten;
+      } catch {
+        /* outside Tauri preview */
+      }
+      try {
+        const unlistenSettings = await listen<Settings>("upzip://settings-changed", (event) => {
+          if (disposed) return;
+          const synced = normalizeSettings(event.payload);
+          settingsRef.current = synced;
+          setSettings(synced);
+        });
+        const prevUnlisten = unlistenOpen;
+        unlistenOpen = () => {
+          if (prevUnlisten) prevUnlisten();
+          unlistenSettings();
+        };
+      } catch {
+        /* outside Tauri preview */
+      }
+      try {
+        const pending = await invoke<OpenPathsPayload[]>("take_pending_open_paths");
+        if (!disposed && Array.isArray(pending) && pending.length > 0) {
+          const merged = mergeOpenPayloads(pending);
+          if (merged) {
+            await addRaw(merged.paths, merged.source, {
+              forceAutoStart: merged.autoStart,
+              layoutOverride: merged.layout ?? null,
+            });
+          }
+        }
+      } catch {
+        try {
+          const startup = asPathList(await invoke<unknown>("startup_paths"));
+          if (!disposed && startup.length > 0) {
+            await addRaw(startup, "启动参数");
+          }
+        } catch {
+          /* ignore */
+        }
+      }
     })();
     return () => {
       disposed = true;
+      if (unlistenOpen) unlistenOpen();
+      if (openBurstTimerRef.current != null) {
+        window.clearTimeout(openBurstTimerRef.current);
+        openBurstTimerRef.current = null;
+      }
     };
-  }, [addRaw, pushLog]);
+  }, [addRaw, enqueueIncomingOpen, pushLog]);
 
   /* ---------- 主题监听与快捷键 ---------- */
 
@@ -1081,6 +1198,25 @@ export default function App() {
           setSkipNotice(null);
         }
         void refreshInfo();
+        const pendingAuto = pendingAutoRunRef.current;
+        pendingAutoRunRef.current = null;
+        if (pendingAuto && done.cancelled === 0 && pendingAuto.keys.length > 0) {
+          const queuedSet = new Set(
+            tasksRef.current.filter((t) => t.phase === "queued").map((t) => t.key),
+          );
+          const nextKeys = pendingAuto.keys.filter((k) => queuedSet.has(k));
+          if (nextKeys.length > 0) {
+            const layoutOverride = pendingAuto.layout;
+            window.setTimeout(() => {
+              if (!runningRef.current) {
+                void startPathsRef.current(
+                  nextKeys,
+                  layoutOverride ? { settingsOverride: { layout: layoutOverride } } : undefined,
+                );
+              }
+            }, 50);
+          }
+        }
       });
       if (disposed) {
         unlistenDone();

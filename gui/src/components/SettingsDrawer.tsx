@@ -7,6 +7,7 @@ import {
   ConflictMode,
   Diagnostics,
   DownloadedUpdate,
+  IntegrationStatus,
   LayoutMode,
   Settings,
   ThemeMode,
@@ -109,6 +110,9 @@ export function SettingsDrawer({
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [notesExpanded, setNotesExpanded] = useState(false);
 
+  const [integ, setInteg] = useState<IntegrationStatus | null>(null);
+  const [integBusy, setIntegBusy] = useState(false);
+
   const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -131,6 +135,12 @@ export function SettingsDrawer({
       try {
         const cfg = await invoke<UpdateConfig>("update_config");
         if (!disposed) setUpdateConfig(cfg ?? null);
+      } catch {
+        /* ignore outside tauri */
+      }
+      try {
+        const st = await invoke<IntegrationStatus>("integration_status");
+        if (!disposed) setInteg(st ?? null);
       } catch {
         /* ignore outside tauri */
       }
@@ -357,6 +367,75 @@ export function SettingsDrawer({
     }
   }
 
+  async function handleToggleContextMenu(enable: boolean) {
+    setIntegBusy(true);
+    try {
+      const next = await invoke<IntegrationStatus>("set_context_menu", { enable });
+      setInteg(next);
+      notify(enable ? "已注册右键菜单" : "已移除右键菜单");
+      pushLog("系统集成：" + (enable ? "已开启右键菜单" : "已关闭右键菜单"));
+    } catch (error) {
+      const msg = errText(error);
+      notify("更新右键菜单失败: " + msg);
+      pushLog("更新右键菜单失败: " + msg);
+    } finally {
+      setIntegBusy(false);
+    }
+  }
+
+  async function handleToggleFileAssoc(enable: boolean) {
+    setIntegBusy(true);
+    try {
+      const next = await invoke<IntegrationStatus>("set_file_associations", { enable });
+      setInteg(next);
+      notify(enable ? "已关联常见压缩包格式" : "已取消压缩包文件关联");
+      pushLog("系统集成：" + (enable ? "已关联压缩格式" : "已取消文件关联"));
+    } catch (error) {
+      const msg = errText(error);
+      notify("更新文件关联失败: " + msg);
+      pushLog("更新文件关联失败: " + msg);
+    } finally {
+      setIntegBusy(false);
+    }
+  }
+
+  async function handleRefreshInteg() {
+    setIntegBusy(true);
+    try {
+      const next = await invoke<IntegrationStatus>("refresh_integrations");
+      setInteg(next);
+      notify("已刷新系统集成路径");
+      pushLog("系统集成：已重新注册当前路径");
+    } catch (error) {
+      notify("刷新系统集成失败: " + errText(error));
+    } finally {
+      setIntegBusy(false);
+    }
+  }
+
+  async function handleEnableAllWinInteg() {
+    setIntegBusy(true);
+    try {
+      await invoke<IntegrationStatus>("set_context_menu", { enable: true });
+      const next = await invoke<IntegrationStatus>("set_file_associations", { enable: true });
+      setInteg(next);
+      notify("已启用右键菜单与压缩包文件关联");
+      pushLog("系统集成：已一键启用右键菜单与文件关联");
+    } catch (error) {
+      notify("启用系统集成失败: " + errText(error));
+    } finally {
+      setIntegBusy(false);
+    }
+  }
+
+  async function handleOpenDefaultApps() {
+    try {
+      await invoke("open_default_apps_settings");
+    } catch (error) {
+      notify("打开系统设置失败: " + errText(error));
+    }
+  }
+
   const currentVer = info?.version ?? updateConfig?.currentVersion ?? __APP_VERSION__;
   const busyUpdating = updateStatus === "checking" || updateStatus === "downloading" || updateStatus === "applying";
 
@@ -403,6 +482,192 @@ export function SettingsDrawer({
               />
             </div>
           </section>
+
+          {/* 系统集成（右键菜单 / 文件关联 / 打开方式） */}
+          {integ ? (
+            <section className="settings-group">
+              <h3 className="group-title">系统集成</h3>
+              <div className="setting-card">
+                {integ.platform === "windows" ? (
+                  <>
+                    <div className="toggle-list">
+                      <ToggleRow
+                        label="资源管理器右键菜单"
+                        hint="添加「Upzip 解压」子菜单（Win11 在「显示更多选项」中）；支持单实例追加队列"
+                        checked={integ.contextMenuEnabled}
+                        onChange={(v) => {
+                          if (!integBusy) void handleToggleContextMenu(v);
+                        }}
+                      />
+                      <ToggleRow
+                        label="压缩包文件关联"
+                        hint={`注册为 zip / 7z / rar / tar.* / enc / 001 / z01 / r00 等 ${integ.extensions.length} 种格式打开方式`}
+                        checked={integ.fileAssocEnabled}
+                        onChange={(v) => {
+                          if (!integBusy) void handleToggleFileAssoc(v);
+                        }}
+                      />
+                    </div>
+
+                    {integ.needsPathRefresh ? (
+                      <div className="update-banner warn">
+                        <span>检测到当前运行路径与已注册路径不一致，建议刷新注册</span>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={integBusy}
+                          onClick={() => void handleRefreshInteg()}
+                        >
+                          重新注册
+                        </button>
+                      </div>
+                    ) : null}
+
+                    <div className="setting-divider" />
+                    <ToggleRow
+                      label="双击压缩包自动智能解压"
+                      hint="双击关联压缩包时弹出独立进度条小窗口立即解压；关闭后仅加入主窗口队列"
+                      checked={settings.doubleClickAutoExtract}
+                      onChange={(v) => commitImmediate({ doubleClickAutoExtract: v })}
+                    />
+                    {settings.doubleClickAutoExtract ? (
+                      <div className="toggle-list">
+                        <ToggleRow
+                          label="弹窗解压后打开文件夹"
+                          checked={settings.quickOpenFolder}
+                          onChange={(v) => commitImmediate({ quickOpenFolder: v })}
+                        />
+                        <ToggleRow
+                          label="弹窗解压后删除原压缩文件（移至回收站）"
+                          hint="仅在完全解压成功后安全移入回收站（含分卷全部卷）"
+                          checked={settings.quickDeleteArchive}
+                          onChange={(v) => commitImmediate({ quickDeleteArchive: v })}
+                        />
+                        <ToggleRow
+                          label="弹窗完成后自动关闭"
+                          checked={settings.quickCloseOnDone}
+                          onChange={(v) => commitImmediate({ quickCloseOnDone: v })}
+                        />
+                      </div>
+                    ) : null}
+
+                    <div className="btn-group wrap">
+                      {!integ.contextMenuEnabled || !integ.fileAssocEnabled ? (
+                        <button
+                          type="button"
+                          className="btn-soft sm"
+                          disabled={integBusy}
+                          onClick={() => void handleEnableAllWinInteg()}
+                        >
+                          一键全部启用
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn-soft sm"
+                        disabled={integBusy}
+                        onClick={() => void handleOpenDefaultApps()}
+                      >
+                        打开默认应用设置
+                      </button>
+                    </div>
+                    <div className="setting-divider" />
+                    <ToggleRow
+                      label="双击压缩包自动智能解压"
+                      hint="双击关联压缩包时弹出独立进度条小窗口立即解压；关闭后仅加入主窗口队列"
+                      checked={settings.doubleClickAutoExtract}
+                      onChange={(v) => commitImmediate({ doubleClickAutoExtract: v })}
+                    />
+                    {settings.doubleClickAutoExtract ? (
+                      <div className="toggle-list">
+                        <ToggleRow
+                          label="弹窗解压后打开文件夹"
+                          checked={settings.quickOpenFolder}
+                          onChange={(v) => commitImmediate({ quickOpenFolder: v })}
+                        />
+                        <ToggleRow
+                          label="弹窗解压后删除原压缩文件（移至废纸篓）"
+                          hint="仅在完全解压成功后移入废纸篓（含分卷全部卷）"
+                          checked={settings.quickDeleteArchive}
+                          onChange={(v) => commitImmediate({ quickDeleteArchive: v })}
+                        />
+                        <ToggleRow
+                          label="弹窗完成后自动关闭"
+                          checked={settings.quickCloseOnDone}
+                          onChange={(v) => commitImmediate({ quickCloseOnDone: v })}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ) : integ.platform === "macos" ? (
+                  <>
+                    <div className="setting-row">
+                      <div>
+                        <div className="setting-label">打开方式与文件关联</div>
+                        <div className="toggle-hint">
+                          已随 Upzip.app 的 Info.plist 自动声明常见压缩包；在访达「显示简介 → 打开方式 → 全部更改」可设为默认
+                        </div>
+                      </div>
+                      <span className="autosave-badge">随包注册</span>
+                    </div>
+                    <div className="setting-divider" />
+                    <ToggleRow
+                      label="访达右键「快速操作」"
+                      hint="在 ~/Library/Services/ 安装「用 Upzip 解压」，右键文件或文件夹即可直接解压"
+                      checked={integ.contextMenuEnabled}
+                      onChange={(v) => {
+                        if (!integBusy) void handleToggleContextMenu(v);
+                      }}
+                    />
+                    {integ.needsPathRefresh ? (
+                      <div className="update-banner warn">
+                        <span>快速操作指向的应用路径已变更，点击更新路径</span>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={integBusy}
+                          onClick={() => void handleRefreshInteg()}
+                        >
+                          更新路径
+                        </button>
+                      </div>
+                    ) : null}
+                    <div className="setting-divider" />
+                    <ToggleRow
+                      label="双击压缩包自动智能解压"
+                      hint="双击关联压缩包时弹出独立进度条小窗口立即解压；关闭后仅加入主窗口队列"
+                      checked={settings.doubleClickAutoExtract}
+                      onChange={(v) => commitImmediate({ doubleClickAutoExtract: v })}
+                    />
+                    {settings.doubleClickAutoExtract ? (
+                      <div className="toggle-list">
+                        <ToggleRow
+                          label="弹窗解压后打开文件夹"
+                          checked={settings.quickOpenFolder}
+                          onChange={(v) => commitImmediate({ quickOpenFolder: v })}
+                        />
+                        <ToggleRow
+                          label="弹窗解压后删除原压缩文件（移至废纸篓）"
+                          hint="仅在完全解压成功后移入废纸篓（含分卷全部卷）"
+                          checked={settings.quickDeleteArchive}
+                          onChange={(v) => commitImmediate({ quickDeleteArchive: v })}
+                        />
+                        <ToggleRow
+                          label="弹窗完成后自动关闭"
+                          checked={settings.quickCloseOnDone}
+                          onChange={(v) => commitImmediate({ quickCloseOnDone: v })}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  <div className="toggle-hint">
+                    当前平台暂不支持自动写入资源管理器右键菜单，可通过命令行传参或系统“打开方式”拉起。
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : null}
 
           {/* 软件更新（GitHub Releases） */}
           <section className="settings-group">

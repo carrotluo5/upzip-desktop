@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "fileAssociations": [
+      {
+        "ext": [
+          "zip",
+          "7z",
+          "rar",
+          "tar",
+          "gz",
+          "tgz",
+          "xz",
+          "txz",
+          "bz2",
+          "tbz2",
+          "zst",
+          "tzst",
+          "cab",
+          "iso",
+          "001",
+          "z01",
+          "r00"
+        ],
+        "name": "Archive",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": ["enc"],
+        "name": "Paranoia Encrypted Archive",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
+    ]
+  }
+}
